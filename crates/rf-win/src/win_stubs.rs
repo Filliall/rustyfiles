@@ -257,9 +257,9 @@ pub mod default_fm {
     use std::path::PathBuf;
     use std::process::Command;
 
-    pub const APP_NAME: &str = "rustyfiles";
+    pub const APP_NAME: &str = "orionfiles";
     pub const CLASSES: &str = "";
-    const DESKTOP_ID: &str = "rustyfiles.desktop";
+    const DESKTOP_ID: &str = "orionfiles.desktop";
 
     #[derive(Debug, Clone)]
     pub struct OtherHandler {
@@ -278,7 +278,7 @@ pub mod default_fm {
     }
 
     fn prev_handler_path() -> Option<PathBuf> {
-        dirs::config_dir().map(|d| d.join("rustyfiles").join("previous_fm.txt"))
+        dirs::config_dir().map(|d| d.join("orionfiles").join("previous_fm.txt"))
     }
 
     fn ensure_desktop_entry(exe: &str) -> anyhow::Result<()> {
@@ -287,20 +287,20 @@ pub mod default_fm {
         };
         let apps = data.join("applications");
         std::fs::create_dir_all(&apps)?;
-        let exec = if exe.trim().is_empty() { "rustyfiles" } else { exe.trim() };
+        let exec = if exe.trim().is_empty() { "orionfiles" } else { exe.trim() };
         let desktop = format!(
             "[Desktop Entry]\n\
              Type=Application\n\
-             Name=RustyFiles\n\
+             Name=OrionFiles\n\
              GenericName=File Manager\n\
-             Comment=Fast native file manager written in Rust\n\
+             Comment=Fast native Linux file manager written in Rust\n\
              Exec={exec} %U\n\
-             Icon=rustyfiles\n\
+             Icon=orionfiles\n\
              Terminal=false\n\
              Categories=System;FileTools;FileManager;Utility;\n\
              MimeType=inode/directory;\n\
              StartupNotify=true\n\
-             StartupWMClass=rustyfiles\n"
+             StartupWMClass=orionfiles\n"
         );
         std::fs::write(apps.join(DESKTOP_ID), desktop)?;
         let _ = Command::new("update-desktop-database").arg(&apps).status();

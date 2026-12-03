@@ -4602,16 +4602,46 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     let ver = crate::installer::version_full();
     let version = format!("{} {ver}", t!("Sürüm:"));
     let pp = *p;
+    #[cfg(windows)]
     let s = cx.global::<Settings>().clone();
-    vec![
+    let mut out: Vec<AnyElement> = vec![
+        #[cfg(windows)]
         about_wordmark(p),
+        #[cfg(not(windows))]
+        h_flex()
+            .w_full()
+            .py_2()
+            .gap_3()
+            .items_center()
+            .child(
+                div()
+                    .size(px(40.))
+                    .rounded(theme::RADIUS)
+                    .bg(p.accent.opacity(0.16))
+                    .border_1()
+                    .border_color(p.accent.opacity(0.32))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(L::FolderOpen).size(px(22.)).text_color(p.accent)),
+            )
+            .child(
+                v_flex()
+                    .gap_0p5()
+                    .child(div().text_xl().font_weight(FontWeight::BOLD).text_color(p.text).child("OrionFiles"))
+                    .child(div().text_xs().text_color(p.text_secondary).child("Native Linux file manager (Wayland / X11 + Vulkan) · MIT License")),
+            )
+            .into_any_element(),
         card(
             p,
             L::FolderOpen,
-            "rustyfiles",
+            "OrionFiles",
             Some(&version),
-            button("copy-ver", p, t!("Kopyala"), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(format!("rustyfiles {ver}")))),
+            button("copy-ver", p, t!("Kopyala"), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(format!("OrionFiles {ver}")))),
         ),
+    ];
+    #[cfg(windows)]
+    out.extend([
         update_card(p, &s),
         card(
             p,
@@ -4631,14 +4661,11 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
             }),
             sw("beta-upd", p, s.beta_updates, |s, v| s.beta_updates = v),
         ),
+    ]);
+    out.extend([
         section(p, "GitHub"),
-        link_row(p, "gh-star", L::Star, t!("GitHub'da yıldız ver"), Some(t!("rustyfiles işinize yarıyorsa başkalarının da bulmasına yardım eder.")), |_, _| open_url(REPO_URL)),
-        link_row(p, "coffee", L::Coffee, t!("Geliştiriciye bir kahve ısmarla"), Some(t!("rustyfiles'ı tek başıma geliştiriyorum; her destek, devam etmeme yardım eder.")), |_, _| open_url(crate::installer::DONATE)),
-        link_row(p, "gh-issue", L::MessageSquare, t!("Hata bildir ya da öneride bulun"), None, |_, _| open_url(ISSUES_URL)),
-        link_row(p, "gh-notes", L::ScrollText, t!("Sürüm notları"), None, |_, _| open_url(RELEASES_URL)),
-        section(p, t!("Topluluk")),
-        link_row(p, "site", L::Globe, t!("Web sitesi"), Some("rustyfiles.com"), |_, _| open_url(SITE_URL)),
-        link_row(p, "discord", L::Users, t!("Discord sunucusu"), Some(t!("Soru sor, fikir paylaş, yeni sürümlerden haberdar ol.")), |_, _| open_url(DISCORD_URL)),
+        link_row(p, "gh-orion", L::Star, "OrionFiles (Linux)", Some("github.com/Filliall/rustyfiles"), |_, _| open_url("https://github.com/Filliall/rustyfiles")),
+        link_row(p, "gh-upstream", L::Globe, "Based on RustyFiles (MIT)", Some("Copyright (c) 2026 Özer Güzel — github.com/gelenmedya/rustyfiles"), |_, _| open_url(REPO_URL)),
         div()
             .px_1()
             .text_xs()
@@ -4649,8 +4676,7 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         link_row(p, "open-log", L::FolderOpen, t!("Kayıt ve ayar klasörünü aç"), settings::app_dir().map(|d| d.display().to_string()).as_deref(), |_, _| {
             if let Some(d) = settings::app_dir() {
                 std::thread::spawn(move || {
-                    rf_win::explorer_catch::quiet_for(std::time::Duration::from_secs(5));
-                    let _ = std::process::Command::new("explorer.exe").arg(d).spawn();
+                    let _ = rf_win::shell::open(&d);
                 });
             }
         }),
@@ -4672,13 +4698,13 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
             None,
             move || {
                 [
-                    ("GPUI", "Apache-2.0"),
+                    ("RustyFiles (upstream)", "MIT"),
+                    ("GPUI / gpui-pre-linux", "Apache-2.0"),
                     ("gpui-kit", "Apache-2.0"),
-                    ("Velopack", "MIT"),
-                    ("windows-rs", "MIT / Apache-2.0"),
+                    ("FilmCraft", "MIT / Apache-2.0"),
+                    ("cpal", "Apache-2.0"),
                     ("Lucide icons", "ISC"),
                     ("zip, sevenz-rust2, tar, flate2, zstd", "MIT / Apache-2.0"),
-                    ("notify", "CC0 / Artistic-2.0"),
                     ("chrono, serde, toml", "MIT / Apache-2.0"),
                 ]
                 .iter()
@@ -4687,7 +4713,8 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
             },
             cx,
         ),
-    ]
+    ]);
+    out
 }
 
 /// Shows or hides a section of the Home page (`Settings::home_hidden`).

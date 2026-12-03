@@ -77,14 +77,18 @@ fn open_in_rustyfiles(path: PathBuf) {
         if rf_win::single_instance::send_to(&rf_win::single_instance::instance_name(), &msg) {
             return;
         }
-        let exe = std::env::current_exe().map(|e| e.with_file_name("rustyfiles.exe"));
+        #[cfg(windows)]
+        let bin = "rustyfiles.exe";
+        #[cfg(not(windows))]
+        let bin = "orionfiles";
+        let exe = std::env::current_exe().map(|e| e.with_file_name(bin));
         match exe {
             Ok(exe) if exe.exists() => {
                 if let Err(e) = std::process::Command::new(exe).arg(arg).spawn() {
-                    log::warn!("rustyfiles başlatılamadı: {e}");
+                    log::warn!("{bin} başlatılamadı: {e}");
                 }
             }
-            _ => log::warn!("rustyfiles.exe bulunamadı"),
+            _ => log::warn!("{bin} bulunamadı"),
         }
     });
 }

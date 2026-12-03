@@ -276,6 +276,7 @@ fn open_main_window_handle(
         }
     };
     let options = WindowOptions {
+        app_id: Some("orionfiles".to_string()),
         window_bounds: Some(bounds),
         display_id,
         window_min_size: Some(size(px(720.), px(420.))),

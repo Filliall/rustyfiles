@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 const MAX_BYTES: u64 = 1 << 20;
-const NAME: &str = "rustyfiles.log";
+const NAME: &str = "orionfiles.log";
 
 /// Where the log is written (None without a settings folder).
 pub fn path() -> Option<PathBuf> {

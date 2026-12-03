@@ -2383,29 +2383,51 @@ show_hidden = true").unwrap();
     }
 }
 
-/// Where data that can be rebuilt lives (remembered folder sizes): `%LOCALAPPDATA%\rustyfiles`,
-/// or `RUSTYFILES_CONFIG_DIR` when set, so test copies keep their data apart.
+/// Where data that can be rebuilt lives (remembered folder sizes): `~/.local/share/orionfiles`,
+/// or `ORIONFILES_CONFIG_DIR` / `RUSTYFILES_CONFIG_DIR` when set.
 pub fn local_data_dir() -> Option<std::path::PathBuf> {
-    if let Some(d) = std::env::var_os("RUSTYFILES_CONFIG_DIR").filter(|d| !d.is_empty()) {
+    if let Some(d) = std::env::var_os("ORIONFILES_CONFIG_DIR").or_else(|| std::env::var_os("RUSTYFILES_CONFIG_DIR")).filter(|d| !d.is_empty()) {
         return Some(std::path::PathBuf::from(d));
     }
     // the portable copy keeps everything in its own folder (issue 71)
     if let Some(d) = rf_win::portable::data_dir() {
         return Some(d);
     }
-    dirs::data_local_dir().map(|d| d.join("rustyfiles"))
+    dirs::data_local_dir().map(|d| d.join("orionfiles"))
 }
 
-/// `%APPDATA%\rustyfiles`, or `RUSTYFILES_CONFIG_DIR` when set (portable use, tests).
+/// `~/.config/orionfiles`, or `ORIONFILES_CONFIG_DIR` / `RUSTYFILES_CONFIG_DIR` when set.
+/// Automatically migrates an existing `~/.config/rustyfiles` directory on first launch.
 pub fn app_dir() -> Option<std::path::PathBuf> {
-    if let Some(d) = std::env::var_os("RUSTYFILES_CONFIG_DIR").filter(|d| !d.is_empty()) {
+    if let Some(d) = std::env::var_os("ORIONFILES_CONFIG_DIR").or_else(|| std::env::var_os("RUSTYFILES_CONFIG_DIR")).filter(|d| !d.is_empty()) {
         return Some(std::path::PathBuf::from(d));
     }
     // the portable copy: its own `data` folder (`rf_win::portable`, issue 71)
     if let Some(d) = rf_win::portable::data_dir() {
         return Some(d);
     }
-    dirs::config_dir().map(|d| d.join("rustyfiles"))
+    let cfg = dirs::config_dir()?;
+    let target = cfg.join("orionfiles");
+    #[cfg(target_os = "linux")]
+    {
+        static MIGRATED: std::sync::Once = std::sync::Once::new();
+        MIGRATED.call_once(|| {
+            let legacy = cfg.join("rustyfiles");
+            if !target.exists() && legacy.is_dir() {
+                if let Ok(()) = std::fs::create_dir_all(&target) {
+                    if let Ok(entries) = std::fs::read_dir(&legacy) {
+                        for entry in entries.flatten() {
+                            let src = entry.path();
+                            if src.is_file() {
+                                let _ = std::fs::copy(&src, target.join(entry.file_name()));
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+    Some(target)
 }
 
 #[cfg(test)]

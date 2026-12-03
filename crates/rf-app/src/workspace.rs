@@ -6713,7 +6713,7 @@ impl Render for Workspace {
                 .child(action("coffee-no", t!("Bir daha gösterme"), 2))
         });
         // Taskbar title follows the active folder.
-        let title = format!("{} — rustyfiles", self.active_tab().read(cx).title(cx));
+        let title = format!("{} — OrionFiles", self.active_tab().read(cx).title(cx));
         if title != self.last_title {
             window.set_window_title(&title);
             self.last_title = title;

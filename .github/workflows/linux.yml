@@ -2,7 +2,7 @@ name: Linux Build
 
 on:
   push:
-    branches: [linux, main]
+    branches: [orionfiles, linux, main]
   pull_request:
   workflow_dispatch:
 
@@ -40,15 +40,15 @@ jobs:
 
       - name: Package Linux tarball
         run: |
-          mkdir -p dist/rustyfiles-linux-x86_64/assets/linux dist/rustyfiles-linux-x86_64/crates/rf-app/assets
-          cp target/fast/rustyfiles target/fast/directlook dist/rustyfiles-linux-x86_64/
-          cp install-linux.sh LICENSE LINUX_PORT.md dist/rustyfiles-linux-x86_64/
-          cp assets/linux/rustyfiles.desktop dist/rustyfiles-linux-x86_64/assets/linux/
-          cp crates/rf-app/assets/rustyfiles.svg crates/rf-app/assets/directlook.svg crates/rf-app/assets/rustyfiles.png dist/rustyfiles-linux-x86_64/crates/rf-app/assets/
-          tar -czf rustyfiles-linux-x86_64.tar.gz -C dist rustyfiles-linux-x86_64
+          mkdir -p dist/orionfiles-linux-x86_64/assets/linux dist/orionfiles-linux-x86_64/crates/rf-app/assets
+          cp target/fast/orionfiles target/fast/directlook dist/orionfiles-linux-x86_64/
+          cp install-linux.sh LICENSE LINUX_PORT.md dist/orionfiles-linux-x86_64/
+          cp assets/linux/orionfiles.desktop dist/orionfiles-linux-x86_64/assets/linux/
+          cp crates/rf-app/assets/rustyfiles.svg crates/rf-app/assets/directlook.svg crates/rf-app/assets/rustyfiles.png dist/orionfiles-linux-x86_64/crates/rf-app/assets/
+          tar -czf orionfiles-linux-x86_64.tar.gz -C dist orionfiles-linux-x86_64
 
       - uses: actions/upload-artifact@v4
         with:
-          name: rustyfiles-linux-x86_64
-          path: rustyfiles-linux-x86_64.tar.gz
+          name: orionfiles-linux-x86_64
+          path: orionfiles-linux-x86_64.tar.gz
           if-no-files-found: error

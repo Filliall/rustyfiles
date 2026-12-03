@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=OrionFiles
+GenericName=File Manager
+GenericName[pt_BR]=Gerenciador de Arquivos
+Comment=Fast native Linux file manager written in Rust
+Comment[pt_BR]=Gerenciador de arquivos nativo e rápido escrito em Rust para Linux
+Exec=orionfiles %U
+Icon=orionfiles
+Terminal=false
+Categories=System;FileTools;FileManager;Utility;
+Keywords=files;folders;explorer;directory;manager;arquivos;pastas;orion;
+MimeType=inode/directory;
+StartupNotify=true
+StartupWMClass=orionfiles
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Name[pt_BR]=Nova Janela
+Exec=orionfiles --new-window

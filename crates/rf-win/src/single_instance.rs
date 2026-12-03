@@ -10,14 +10,16 @@ pub fn session_id() -> u32 {
 }
 
 pub fn instance_name() -> String {
-    std::env::var("RUSTYFILES_INSTANCE").unwrap_or_else(|_| "rustyfiles".into())
+    std::env::var("ORIONFILES_INSTANCE")
+        .or_else(|_| std::env::var("RUSTYFILES_INSTANCE"))
+        .unwrap_or_else(|_| "orionfiles".into())
 }
 
 pub(crate) fn socket_path(app: &str) -> PathBuf {
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    let suffix = match std::env::var_os("RUSTYFILES_CONFIG_DIR") {
+    let suffix = match std::env::var_os("ORIONFILES_CONFIG_DIR").or_else(|| std::env::var_os("RUSTYFILES_CONFIG_DIR")) {
         Some(dir) => {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();

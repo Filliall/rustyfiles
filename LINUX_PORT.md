@@ -1,6 +1,6 @@
-# RustyFiles — Port Nativo para Linux (Wayland / X11 + Vulkan)
+# OrionFiles — Gerenciador de Arquivos Nativo para Linux (Wayland / X11 + Vulkan)
 
-Este branch (`linux`) foca na execução **100% nativa de RustyFiles no Linux**, utilizando `gpui-kit` / `gpui-pre-linux` (Wayland + Vulkan via `wgpu`) e uma camada de sistema operacional POSIX/Linux, sem dependência de Wine, Proton ou Win32.
+**OrionFiles** é um fork focado **100% em execução nativa no Linux**, baseado no [RustyFiles](https://github.com/gelenmedya/rustyfiles) (Licença MIT, Copyright © 2026 Özer Güzel), utilizando `gpui-kit` / `gpui-pre-linux` (Wayland + Vulkan via `wgpu`) e uma camada de sistema operacional POSIX/Linux, sem dependência de Wine, Proton ou Win32.
 
 ---
 
@@ -65,13 +65,13 @@ Este branch (`linux`) foca na execução **100% nativa de RustyFiles no Linux**,
 
 ### Build & Execução
 ```bash
-# Build rápido de desenvolvimento (rustyfiles + directlook)
+# Build rápido de desenvolvimento (orionfiles + directlook)
 cargo build -p rf-app --bins
-./target/debug/rustyfiles
+./target/debug/orionfiles
 
 # Build otimizado (recomendado para uso diário)
 cargo build --profile fast -p rf-app --bins
-./target/fast/rustyfiles
+./target/fast/orionfiles
 
 # Instalar no sistema do usuário (~/.local/bin, ícones e .desktop)
 ./install-linux.sh

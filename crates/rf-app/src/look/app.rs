@@ -51,7 +51,7 @@ fn open_settings() {
             #[cfg(windows)]
             let name = "rustyfiles.exe";
             #[cfg(not(windows))]
-            let name = "rustyfiles";
+            let name = "orionfiles";
             let _ = std::process::Command::new(me.with_file_name(name)).arg("--settings=directlook").spawn();
         }
     });
