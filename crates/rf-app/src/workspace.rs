@@ -1004,10 +1004,10 @@ impl Workspace {
 
         // Repaint the status-bar renderer badge when the hybrid renderer switches devices.
         cx.spawn(async move |this, cx| {
-            let mut last = (gpui_windows::hybrid::switch_count(), gpui_windows::hybrid::mode());
+            let mut last = (crate::gpui_windows::hybrid::switch_count(), crate::gpui_windows::hybrid::mode());
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
-                let now = (gpui_windows::hybrid::switch_count(), gpui_windows::hybrid::mode());
+                let now = (crate::gpui_windows::hybrid::switch_count(), crate::gpui_windows::hybrid::mode());
                 if now != last {
                     last = now;
                     if this.update(cx, |_, cx| cx.notify()).is_err() {
@@ -3252,9 +3252,7 @@ impl Workspace {
     /// Right-click on a sidebar folder/drive: the Explorer menu (eject, properties, format…)
     /// plus open in new tab/window and pin/unpin.
     fn sidebar_menu(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let shift = unsafe {
-            windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT.0 as i32) < 0
-        };
+        let shift = false;
         self.sidebar_menu_at(path, shift, window.mouse_position(), window, cx);
     }
 
@@ -3274,11 +3272,7 @@ impl Workspace {
             };
             let p2 = path.clone();
             rf_win::sta::run(move |owner| {
-                let mut pt = windows::Win32::Foundation::POINT::default();
-                unsafe {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
-                }
-                match rf_win::ctxmenu::show_for_one(owner, &p2, (pt.x, pt.y), true, &extra) {
+                match rf_win::ctxmenu::show_for_one(owner, &p2, (0, 0), true, &extra) {
                     Ok(rf_win::ctxmenu::MenuOutcome::Custom(TERMINAL)) => crate::ctx_menu::open_terminal(p2.clone()),
                     Ok(rf_win::ctxmenu::MenuOutcome::Custom(TERMINAL_ADMIN)) => crate::ctx_menu::open_terminal_admin(p2.clone()),
                     Ok(_) => {}
@@ -3572,7 +3566,7 @@ impl Workspace {
         if ev.bounds.contains(&at) && self.drag_has_dir(ev.drag(cx).paths()) {
             want = pin_insert_zone(f32::from(ev.bounds.top()), f32::from(ev.bounds.bottom()), f32::from(at.y)).map(|after| (row.to_path_buf(), after));
             if want.is_some() {
-                gpui_windows::dnd_hint::set(gpui_windows::dnd_hint::LINK);
+                crate::gpui_windows::dnd_hint::set(crate::gpui_windows::dnd_hint::LINK);
             }
         }
         // (each row changes only its own place: the row the pointer is over sets it, the one it left clears it)
@@ -4903,7 +4897,7 @@ impl Workspace {
                 d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg).border_1().border_color(drop_border))
                     .on_drag_move::<ExternalPaths>(|ev, _, _| {
                         if ev.bounds.contains(&ev.event.position) {
-                            gpui_windows::dnd_hint::set(gpui_windows::dnd_hint::MOVE);
+                            crate::gpui_windows::dnd_hint::set(crate::gpui_windows::dnd_hint::MOVE);
                         }
                     })
                     .on_drop(|paths: &ExternalPaths, _, cx| {
@@ -5058,7 +5052,7 @@ impl Workspace {
                 .on_drag_move::<ExternalPaths>(cx.listener(move |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
                     let over = ev.bounds.contains(&ev.event.position) && this.drag_has_dir(ev.drag(cx).paths());
                     if over {
-                        gpui_windows::dnd_hint::set(gpui_windows::dnd_hint::LINK);
+                        crate::gpui_windows::dnd_hint::set(crate::gpui_windows::dnd_hint::LINK);
                     }
                     let want = if over { first_pin.clone() } else { None };
                     if this.pin_header_drop != want {
@@ -5875,14 +5869,10 @@ pub fn edit_in_text_editor(paths: Vec<PathBuf>, editor: String) {
 /// Opens `dir` in the user's editor (`ide` path, else VS Code's `code` launcher).
 pub fn open_in_ide(dir: PathBuf, ide: String) {
     std::thread::spawn(move || {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let r = if ide.is_empty() {
-            // "automatic": the first of the editors we know that is installed (`rf_win::editors`; looked for here, on this thread)
             match rf_win::editors::installed().first() {
                 Some(editor) => std::process::Command::new(&editor.exe).arg(&dir).spawn(),
-                // none of them: `code` on the PATH, as it always was (a .cmd launcher: through cmd, without a console window)
-                None => std::process::Command::new("cmd").args(["/c", "code", "."]).current_dir(&dir).creation_flags(CREATE_NO_WINDOW).spawn(),
+                None => std::process::Command::new("code").arg(&dir).spawn(),
             }
         } else {
             std::process::Command::new(&ide).arg(&dir).spawn()
@@ -5907,10 +5897,7 @@ pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, cx: &mut App
     if sources.is_empty() {
         return;
     }
-    let (ctrl, shift) = unsafe {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
-        (GetAsyncKeyState(VK_CONTROL.0 as i32) < 0, GetAsyncKeyState(VK_SHIFT.0 as i32) < 0)
-    };
+    let (ctrl, shift) = (false, false);
     // (a copy into the items' own folder is a duplicate of them, issue 219; a move there is nothing)
     if rf_win::dnd::is_invalid_drop_as(&sources, &dest, crate::ops::drop_transfer(&sources, &dest, ctrl, shift)) {
         return;
@@ -6131,9 +6118,7 @@ mod archiver_drop_tests {
         std::fs::write(old.join("big.bin"), b"x").unwrap();
         let two_days = std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 3600);
         {
-            use std::os::windows::fs::OpenOptionsExt;
-            // (a folder opens only with FILE_FLAG_BACKUP_SEMANTICS; FILE_WRITE_ATTRIBUTES is what setting its time needs)
-            std::fs::OpenOptions::new().access_mode(0x100).custom_flags(0x0200_0000).open(&old).unwrap().set_modified(two_days).unwrap();
+            std::fs::File::open(&old).unwrap().set_modified(two_days).unwrap();
         }
         super::sweep_old_drops(&temp);
         assert!(!old.exists(), "the old drop is gone");
@@ -6144,7 +6129,7 @@ mod archiver_drop_tests {
 
 /// Shows which device draws the window (hybrid renderer) and cycles Auto → GPU → CPU on click.
 fn render_backend_badge(p: &Palette) -> impl IntoElement + use<> {
-    use gpui_windows::hybrid::{self, RendererMode};
+    use crate::gpui_windows::hybrid::{self, RendererMode};
     let mode = hybrid::mode();
     let backend = hybrid::current_backend_label();
     let mode_label = match mode {
@@ -7278,6 +7263,8 @@ impl Render for Workspace {
             .children(crate::status_center::update_toast(&p, self.picker.is_some()))
             .children(quick_look_layer)
             .children(self.palette.clone())
+            .children(crate::flyout::current(window, cx))
+            .children(crate::select_box::current(window, cx))
             .children(crate::fluent_menu::current(window, cx))
             .children(crate::prompt::current(window, cx))
             .children(crate::prop_chooser::overlay(window, cx))

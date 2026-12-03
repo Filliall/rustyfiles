@@ -48,26 +48,15 @@ pub fn watch_dir_changes(dir: &Path, debounce: Duration, on_change: impl Fn(Chan
             let _ = tx.send(Ev::Rescan);
         }
     })?;
-    let watched = dir.to_string_lossy().trim_start_matches(r"\\?\").trim_end_matches('\\').to_lowercase();
+    let watched = dir.to_string_lossy().trim_end_matches('/').to_string();
     let name_of = move |p: &Path| -> Option<String> {
-        // a direct child of the folder (anything else, the folder itself included: rescan)
-        let parent = p.parent()?.to_string_lossy().trim_start_matches(r"\\?\").trim_end_matches('\\').to_lowercase();
+        let parent = p.parent()?.to_string_lossy().trim_end_matches('/').to_string();
         if parent != watched {
             return None;
         }
         Some(p.file_name()?.to_str()?.to_string())
     };
-    // notify opens the directory without the `\\?\` prefix: past MAX_PATH that fails and the
-    // view would silently stop updating. Give it the long form there.
-    let target = if dir.as_os_str().len() >= 240 {
-        use std::os::windows::ffi::OsStringExt;
-        let mut long = crate::wide::long_path(dir);
-        long.pop(); // NUL
-        std::path::PathBuf::from(std::ffi::OsString::from_wide(&long))
-    } else {
-        dir.to_path_buf()
-    };
-    w.watch(&target, RecursiveMode::NonRecursive)?;
+    w.watch(dir, RecursiveMode::NonRecursive)?;
     let on_change = Arc::new(on_change);
     let max_wait = debounce * 5;
     std::thread::Builder::new().name("rf-watch".into()).spawn(move || {

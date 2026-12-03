@@ -16,15 +16,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::fileops::Tracker;
 
 fn is_reparse(m: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    m.file_attributes() & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+    m.file_type().is_symlink()
 }
 
-/// A link's own directory bit: std reports junctions and folder symlinks as `is_dir() == false`
-/// (they are "symlinks"), but they must be removed with RemoveDirectory.
-fn dir_attr(m: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    m.file_attributes() & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY.0 != 0
+fn dir_attr(_m: &std::fs::Metadata) -> bool {
+    false
 }
 
 /// Removes a file, clearing the read-only attribute if that is what stops it.

@@ -449,10 +449,7 @@ impl LookWindow {
 
     fn drag_out(&self) {
         let items = vec![self.path.clone()];
-        let ui_thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
-        unsafe {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-        }
+        let ui_thread = 0u32;
         rf_win::sta::run_drag(move |owner| {
             if let Err(e) = rf_win::dnd::drag_out(owner, ui_thread, &items) {
                 log::warn!("look drag: {e:#}");

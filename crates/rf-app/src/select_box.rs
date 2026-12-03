@@ -40,15 +40,21 @@ impl Choice {
     }
 }
 
-/// The open popup (one at a time), and which field closed one last: a click on the field that
-/// owns the open popup first deactivates the popup (closing it); that same click must not
-/// reopen it.
+/// The open in-window dropdown (one at a time), and which field closed one last: a click on the
+/// field that owns the open dropdown closes it instead of immediately reopening it.
 #[derive(Default)]
 struct Host {
-    open: Option<AnyWindowHandle>,
+    owner: Option<AnyWindowHandle>,
+    view: Option<Entity<SelectView>>,
     closed: Option<(SharedString, Instant)>,
 }
 impl Global for Host {}
+
+/// The open in-window select dropdown for `window`, painted on top by the host window.
+pub fn current(window: &Window, cx: &App) -> Option<Entity<SelectView>> {
+    let h = cx.try_global::<Host>()?;
+    (h.owner == Some(window.window_handle())).then(|| h.view.clone()).flatten()
+}
 
 /// The field. `choices` is asked when it is clicked.
 pub fn select_box(id: impl Into<SharedString>, p: &Palette, label: impl Into<SharedString>, choices: impl Fn(&App) -> Vec<Choice> + 'static) -> AnyElement {
@@ -152,79 +158,45 @@ fn open(key: SharedString, field: Bounds<Pixels>, choices: Vec<Choice>, window: 
     }
     close_open(cx);
     let search = choices.len() > SEARCH_FROM;
-    let material = cx.global::<crate::settings::Settings>().menu_material;
-    let auto_liquid = crate::glass::liquid(crate::look::window::hwnd_of(window));
-    let (liquid, background) = material.resolve(auto_liquid, false, crate::settings::materials_available());
-    let m = liquid::metrics(liquid);
-    // wide enough for the longest label (estimated: the popup is sized before it is drawn); the leading tick column adds its width
+    let m = liquid::metrics(false);
     let longest = choices.iter().map(|c| c.label.chars().count()).max().unwrap_or(0) as f32;
-    let column = liquid::has_tick_column(liquid, choices.iter().any(|c| c.selected));
     let fw = f32::from(field.size.width);
-    let w = (longest * 7.4 + 64. + if column { liquid::TICK_COL } else { 0. }).clamp(fw.max(180.), fw.max(440.));
+    let w = (longest * 7.4 + 64.).clamp(fw.max(180.), fw.max(440.));
     let list_h = (choices.len() as f32 * m.row_h).min(LIST_MAX);
     let h = list_h + 2. * m.pad_y + if search { SEARCH_H } else { 0. };
 
-    let win = window.bounds();
-    let area = window.display(cx).map(|d| d.bounds()).unwrap_or(win);
-    let (ax, ay) = (f32::from(area.origin.x), f32::from(area.origin.y));
-    let (right, bottom) = (ax + f32::from(area.size.width), ay + f32::from(area.size.height));
-    let fx = f32::from(win.origin.x + field.origin.x);
-    let ftop = f32::from(win.origin.y + field.origin.y);
+    let vp = window.viewport_size();
+    let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
+    let fx = f32::from(field.origin.x);
+    let ftop = f32::from(field.origin.y);
     let fbottom = ftop + f32::from(field.size.height);
-    let x = fx.clamp(ax + EDGE, (right - EDGE - w).max(ax + EDGE));
-    let y = if fbottom + 4. + h <= bottom - EDGE { fbottom + 4. } else { (ftop - 4. - h).max(ay + EDGE) };
+    let x = fx.clamp(EDGE, (vw - EDGE - w).max(EDGE));
+    let y = if fbottom + 4. + h <= vh - EDGE { fbottom + 4. } else { (ftop - 4. - h).max(EDGE) };
+    let h = h.min((vh - y - EDGE).max(80.));
 
-    let dark = match crate::settings::theme_override() {
-        crate::settings::ThemePref::Light => false,
-        crate::settings::ThemePref::Dark | crate::settings::ThemePref::Black => true,
-        crate::settings::ThemePref::System => matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
-    };
     let main = window.window_handle();
-    let opts = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))),
-        display_id: crate::theme::popup_display(window, cx),
-        titlebar: None,
-        focus: true,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        // over glass the window is see-through and the glass engine draws behind it (the view paints its own fill until it does)
-        window_background: theme::window_material(background),
-        ..Default::default()
+    let view = cx.new(|cx| SelectView::new(key, choices, search, main, Bounds::new(point(px(x), px(y)), size(px(w), px(h))), window, cx));
+    let host = cx.default_global::<Host>();
+    host.owner = Some(main);
+    host.view = Some(view);
+    window.refresh();
+}
+
+/// Closes the open dropdown (if any).
+fn close_open(cx: &mut App) {
+    let owner = {
+        let host = cx.default_global::<Host>();
+        host.view = None;
+        host.owner.take()
     };
-    let opaque = matches!(background, WindowBackgroundAppearance::Opaque);
-    let opened = cx.open_window(opts, move |w, cx| {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        if let Ok(h) = w.window_handle() {
-            if let RawWindowHandle::Win32(h) = h.as_raw() {
-                rf_win::window::set_dark_mode(h.hwnd.get(), dark);
-                crate::glass::keep_out_of_capture(h.hwnd.get());
-            }
-        }
-        cx.new(|cx| SelectView::new(key, choices, search, main, liquid.then_some(dark), opaque, w, cx))
-    });
-    match opened {
-        Ok(h) => {
-            // the app window keeps its active look while the popup has the keyboard
-            gpui_windows::KEEP_ACTIVE_LOOK.store(true, std::sync::atomic::Ordering::Relaxed);
-            cx.default_global::<Host>().open = Some(h.into());
-        }
-        Err(e) => log::warn!("select popup: {e:#}"),
+    if let Some(w) = owner {
+        cx.defer(move |cx| {
+            let _ = w.update(cx, |_, window, _| window.refresh());
+        });
     }
 }
 
-/// Closes the open popup (if any), after the current update.
-fn close_open(cx: &mut App) {
-    let Some(w) = cx.default_global::<Host>().open.take() else { return };
-    gpui_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
-    cx.defer(move |cx| {
-        let _ = w.update(cx, |_, window, _| window.remove_window());
-    });
-}
-
-struct SelectView {
+pub struct SelectView {
     key: SharedString,
     choices: Rc<Vec<Choice>>,
     labels: Vec<SharedString>,
@@ -236,8 +208,8 @@ struct SelectView {
     focus: FocusHandle,
     scroll: ScrollHandle,
     main: AnyWindowHandle,
+    rect: Bounds<Pixels>,
     done: bool,
-    /// The liquid look: the list sits on real glass (`glass`), its rows are 34 high and one capsule (`glide`) is the highlight.
     liquid: bool,
     glass: Option<PopupGlass>,
     opaque: bool,
@@ -247,29 +219,12 @@ struct SelectView {
 }
 
 impl SelectView {
-    /// `liquid`: `Some(dark)` for the liquid look over glass (and which tint), `None` otherwise.
     #[allow(clippy::too_many_arguments)]
-    fn new(key: SharedString, choices: Vec<Choice>, search: bool, main: AnyWindowHandle, liquid: Option<bool>, opaque: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(key: SharedString, choices: Vec<Choice>, search: bool, main: AnyWindowHandle, rect: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let labels: Vec<SharedString> = choices.iter().map(|c| c.label.clone()).collect();
         let hl = choices.iter().position(|c| c.selected).unwrap_or(0);
         let focus = cx.focus_handle();
-        let mut subs = vec![cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-            if !window.is_window_active() {
-                let wid = window.window_handle().window_id();
-                if crate::fluent_menu::is_open_for(wid, cx) {
-                    let weak = cx.entity().downgrade();
-                    crate::fluent_menu::on_dismiss_for(
-                        wid,
-                        move |cx| {
-                            let _ = weak.update(cx, |this, cx| this.dismiss(cx));
-                        },
-                        cx,
-                    );
-                    return;
-                }
-                this.dismiss(cx);
-            }
-        })];
+        let mut subs = Vec::new();
         let search = search.then(|| {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Ara")));
             subs.push(cx.subscribe_in(&input, window, |this: &mut Self, input, ev: &InputEvent, _, cx| {
@@ -278,9 +233,6 @@ impl SelectView {
                     this.shown = filter(&this.labels, &q);
                     this.hl = 0;
                     this.scroll.scroll_to_item(this.item_ix(0));
-                    // the list changed under the capsule: it appears at the first row, it does not glide there
-                    let m = liquid::metrics(this.liquid);
-                    this.glide.jump(liquid::highlight_top(0., &m));
                     cx.notify();
                 }
             }));
@@ -291,14 +243,9 @@ impl SelectView {
             None => window.focus(&focus, cx),
         }
         let scroll = ScrollHandle::new();
-        let is_liquid = liquid.is_some();
-        // (the highlight capsule is the list's first child in the liquid look: the rows come one place later)
-        scroll.scroll_to_item(hl + usize::from(is_liquid));
-        let m = liquid::metrics(is_liquid);
+        scroll.scroll_to_item(hl);
+        let m = liquid::metrics(false);
         let glide = Glide::at(liquid::highlight_top(hl as f32 * m.row_h, &m));
-        // the glass of the popup: attached to its window, which is marked as a liquid one so its controls look the part
-        let glass = liquid.map(|dark| PopupGlass::start(crate::look::window::hwnd_of(window), dark));
-        let watch = glass.is_some().then(|| glass_watch::watch(cx, |this: &mut Self| this.glass.as_mut()));
         Self {
             key,
             shown: (0..choices.len()).collect(),
@@ -309,12 +256,13 @@ impl SelectView {
             focus,
             scroll,
             main,
+            rect,
             done: false,
-            liquid: is_liquid,
-            glass,
-            opaque,
+            liquid: false,
+            glass: None,
+            opaque: true,
             glide,
-            _watch: watch,
+            _watch: None,
             _subs: subs,
         }
     }
@@ -436,20 +384,24 @@ impl Render for SelectView {
                     .child(div().w(px(16.)).flex_shrink_0().when(c.selected, |d| d.child(Icon::new(L::Check).size(px(16.)).text_color(p.accent))))
             });
         }
-        // the panel: over glass a wash (or the plain fill until the glass runs); the Acrylic list has no fill of its own
-        let fill = if self.opaque {
-            Some(p.card_bg)
-        } else {
-            self.glass.as_ref().map(|g| glass_watch::panel_fill(p.dark, g.fallback())).or_else(|| theme::popup_fill(&p))
-        };
-        v_flex()
-            .size_full()
+        let card = v_flex()
+            .id("select-card")
+            .absolute()
+            .left(self.rect.origin.x)
+            .top(self.rect.origin.y)
+            .w(self.rect.size.width)
+            .h(self.rect.size.height)
             .px(px(m.pad_x))
             .py(px(m.pad_y))
-            .when_some(fill, |d, f| d.bg(f))
+            .rounded(theme::RADIUS)
+            .bg(p.card_bg)
+            .border_1()
+            .border_color(p.border)
+            .shadow_lg()
             .text_color(p.text)
-            .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.on_key(ev, cx)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .children(self.search.as_ref().map(|input| {
                 div()
                     .flex_shrink_0()
@@ -457,7 +409,17 @@ impl Render for SelectView {
                     .mb(px(m.pad_y))
                     .child(crate::text_menu::input(input).prefix(Icon::new(L::Search).size(px(14.)).text_color(p.text_secondary)))
             }))
-            .child(list)
+            .child(list);
+
+        div()
+            .id("select-layer")
+            .absolute()
+            .inset_0()
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.on_key(ev, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.dismiss(cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| this.dismiss(cx)))
+            .child(card)
     }
 }
 

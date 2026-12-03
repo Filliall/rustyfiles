@@ -135,10 +135,6 @@ fn pool() -> rayon::ThreadPool {
     rayon::ThreadPoolBuilder::new()
         .num_threads(std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 8))
         .thread_name(|i| format!("rf-diskusage-{i}"))
-        .start_handler(|_| unsafe {
-            use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
-            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-        })
         .build()
         .expect("disk usage thread pool")
 }

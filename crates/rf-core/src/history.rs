@@ -406,13 +406,40 @@ mod tests {
 /// shell names (`shell:…`, `::{…}`), device / verbatim paths and relative paths are left
 /// as they are.
 pub fn clean_path(p: &Path) -> PathBuf {
-    const B: char = '\\';
     let Some(s) = p.to_str() else { return p.to_path_buf() };
     let lower = s.to_ascii_lowercase();
     let verbatim = s.starts_with("\\\\?\\") || s.starts_with("\\\\.\\");
     if s.contains("://") || lower.starts_with("shell:") || s.starts_with("::") || verbatim {
         return p.to_path_buf();
     }
+    #[cfg(unix)]
+    {
+        if s.starts_with('/') {
+            let mut parts: Vec<&str> = Vec::new();
+            for c in s.split('/') {
+                match c {
+                    "" | "." => {}
+                    ".." => {
+                        parts.pop();
+                    }
+                    c => parts.push(c),
+                }
+            }
+            if parts.is_empty() {
+                return PathBuf::from("/");
+            }
+            let mut out = String::new();
+            for c in parts {
+                out.push('/');
+                out.push_str(c);
+            }
+            return PathBuf::from(out);
+        }
+        return p.to_path_buf();
+    }
+    #[cfg(not(unix))]
+    {
+    const B: char = '\\';
     let s = s.replace('/', "\\");
     // the prefix: `C:` or a UNC `\\server\share`
     let (prefix, rest) = if let Some(body) = s.strip_prefix("\\\\") {
@@ -453,6 +480,7 @@ pub fn clean_path(p: &Path) -> PathBuf {
         out.push_str(c);
     }
     PathBuf::from(out)
+    }
 }
 
 #[cfg(test)]

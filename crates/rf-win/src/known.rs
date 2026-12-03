@@ -1,11 +1,6 @@
-use std::path::PathBuf;
+//! Linux XDG user directories (Desktop, Downloads, Documents, Pictures, Music, Videos, Home).
 
-use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::UI::Shell::{
-    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
-    FOLDERID_Profile, FOLDERID_Videos, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
-};
-use windows::core::GUID;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KnownFolder {
@@ -19,7 +14,8 @@ pub enum KnownFolder {
 }
 
 impl KnownFolder {
-    pub const PINNED_DEFAULTS: [KnownFolder; 6] = [
+    pub const PINNED_DEFAULTS: [KnownFolder; 7] = [
+        KnownFolder::Profile,
         KnownFolder::Desktop,
         KnownFolder::Downloads,
         KnownFolder::Documents,
@@ -36,29 +32,21 @@ impl KnownFolder {
             KnownFolder::Pictures => "Resimler",
             KnownFolder::Music => "Müzik",
             KnownFolder::Videos => "Videolar",
-            KnownFolder::Profile => "Kullanıcı",
-        }
-    }
-
-    fn id(self) -> GUID {
-        match self {
-            KnownFolder::Desktop => FOLDERID_Desktop,
-            KnownFolder::Downloads => FOLDERID_Downloads,
-            KnownFolder::Documents => FOLDERID_Documents,
-            KnownFolder::Pictures => FOLDERID_Pictures,
-            KnownFolder::Music => FOLDERID_Music,
-            KnownFolder::Videos => FOLDERID_Videos,
-            KnownFolder::Profile => FOLDERID_Profile,
+            KnownFolder::Profile => "Home",
         }
     }
 
     pub fn path(self) -> Option<PathBuf> {
-        unsafe {
-            let p = SHGetKnownFolderPath(&self.id(), KF_FLAG_DEFAULT, None).ok()?;
-            let s = p.to_string().ok();
-            CoTaskMemFree(Some(p.0 as *const _));
-            s.map(PathBuf::from)
-        }
+        let p = match self {
+            KnownFolder::Desktop => dirs::desktop_dir(),
+            KnownFolder::Downloads => dirs::download_dir(),
+            KnownFolder::Documents => dirs::document_dir(),
+            KnownFolder::Pictures => dirs::picture_dir(),
+            KnownFolder::Music => dirs::audio_dir(),
+            KnownFolder::Videos => dirs::video_dir(),
+            KnownFolder::Profile => dirs::home_dir(),
+        };
+        p.filter(|d| d.exists())
     }
 }
 
@@ -67,13 +55,4 @@ pub fn known_folders() -> Vec<(KnownFolder, PathBuf)> {
         .iter()
         .filter_map(|k| k.path().map(|p| (*k, p)))
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn resolves_desktop() {
-        let p = super::KnownFolder::Desktop.path().unwrap();
-        assert!(p.exists());
-    }
 }

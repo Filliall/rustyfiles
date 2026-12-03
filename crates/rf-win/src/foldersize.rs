@@ -25,13 +25,10 @@ use std::time::{Duration, SystemTime};
 
 use parking_lot::{Condvar, Mutex};
 use rf_core::attrs;
-use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceW, GetVolumePathNameW};
-use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
-use windows::core::PCWSTR;
 
 pub use crate::hash::Cancelled;
 use crate::search::for_each_raw;
-use crate::wide::{from_wide, wide};
+use crate::wide::from_wide;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FolderSize {
@@ -64,17 +61,16 @@ impl Counters {
     }
 }
 
-/// Bytes per cluster of the volume holding `dir`.
 pub(crate) fn cluster_size(dir: &Path) -> Option<u64> {
-    let src = wide(dir);
-    let mut root = [0u16; 261];
-    unsafe {
-        GetVolumePathNameW(PCWSTR(src.as_ptr()), &mut root).ok()?;
-        let (mut spc, mut bps) = (0u32, 0u32);
-        GetDiskFreeSpaceW(PCWSTR(root.as_ptr()), Some(&mut spc), Some(&mut bps), None, None).ok()?;
-        let c = spc as u64 * bps as u64;
-        (c > 0).then_some(c)
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c = CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return Some(4096);
     }
+    let sz = if st.f_bsize > 0 { st.f_bsize as u64 } else { 4096 };
+    Some(sz)
 }
 
 /// Folder sizes shared by the Size column, the preview pane and Properties.
@@ -148,9 +144,6 @@ fn sched() -> &'static Sched {
         let n = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 8);
         for k in 0..n {
             let _ = std::thread::Builder::new().name(format!("rf-dirsize-{k}")).spawn(move || {
-                unsafe {
-                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-                }
                 worker(s)
             });
         }
@@ -605,9 +598,6 @@ impl FolderSizeCache {
 
     fn persist_with(&'static self, path: PathBuf, delay: Duration, limit: usize) {
         let _ = std::thread::Builder::new().name("rf-dirsize-save".into()).spawn(move || {
-            unsafe {
-                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-            }
             let n = self.load_from(&path);
             log::debug!("foldersize: {n} remembered sizes from {}", path.display());
             loop {

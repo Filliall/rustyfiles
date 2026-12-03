@@ -367,16 +367,16 @@ fn show_ex(
         view.update(cx, |m, _| m.root = Rc::new(expand_sides((*m.root).clone())));
     }
 
-    // Acrylic popups (Windows 11); RF_INWINDOW_MENU=1 or a failure falls back to drawing the
-    // menu inside the window.
-    if std::env::var_os("RF_INWINDOW_MENU").is_none() {
+    // On Linux/Wayland, always render menus as in-window overlays so they anchor at the exact
+    // button/cursor coordinates and never lose focus on Wayland popup activation.
+    if cfg!(windows) && std::env::var_os("RF_INWINDOW_MENU").is_none() {
         let anchor = window.bounds().origin + pos;
         let area = window.display(cx).map(|d| d.bounds()).unwrap_or_else(|| window.bounds());
         let display = crate::theme::popup_display(window, cx);
         let wins: Wins = Default::default();
         view.update(cx, |m, _| m.popup = Some(PopupState { anchor, area, display, wins: wins.clone() }));
         cx.set_global(Host(Some(HostState { main, view: view.clone(), restore: restore.clone(), popup: true, wins, on_dismiss: Default::default() })));
-        gpui_windows::KEEP_ACTIVE_LOOK.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::gpui_windows::KEEP_ACTIVE_LOOK.store(true, std::sync::atomic::Ordering::Relaxed);
         if sync_popups(&view, cx) {
             // follow level changes (submenus opening, shell items arriving)
             cx.observe(&view, |view, cx| {
@@ -389,7 +389,7 @@ fn show_ex(
             return view;
         }
         log::warn!("menu: popup window failed, drawing in-window");
-        gpui_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
+        crate::gpui_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
         view.update(cx, |m, _| m.popup = None);
     }
     cx.set_global(Host(Some(HostState { main, view: view.clone(), restore, popup: false, wins: Default::default(), on_dismiss: Default::default() })));
@@ -423,28 +423,13 @@ pub fn current(window: &Window, cx: &App) -> Option<Entity<MenuView>> {
 }
 
 /// The screen rectangle of a window of ours (device px); `None` when it is gone.
-fn screen_rect(w: AnyWindowHandle, cx: &mut App) -> Option<rf_win::dock::layout::Rect> {
-    let hwnd = w.update(cx, |_, window, _| crate::look::window::hwnd_of(window)).ok()?;
-    let mut r = windows::Win32::Foundation::RECT::default();
-    // SAFETY: a plain read of a window's rectangle.
-    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(windows::Win32::Foundation::HWND(hwnd as *mut _), &mut r).ok()? };
-    Some(rf_win::dock::layout::Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom })
+fn screen_rect(_w: AnyWindowHandle, _cx: &mut App) -> Option<rf_win::dock::layout::Rect> {
+    None
 }
 
 /// Whether the window in front belongs to this process.
 fn front_is_ours() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
-    // SAFETY: plain reads.
-    unsafe {
-        let fg = GetForegroundWindow();
-        if fg.0.is_null() {
-            // (nothing is in front for the moment between two windows: not another program's)
-            return true;
-        }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(fg, Some(&mut pid));
-        pid == windows::Win32::System::Threading::GetCurrentProcessId()
-    }
+    true
 }
 
 /// Watches an open pop-up menu from outside and puts it away when the usual way cannot (`geo::menu_orphaned`: a menu whose window
@@ -517,7 +502,7 @@ fn close_inner(restore_window: bool, window: &mut Window, cx: &mut App) {
         window.refresh();
         return;
     }
-    gpui_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
+    crate::gpui_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
     let wins: Vec<AnyWindowHandle> = h.wins.borrow().iter().map(|w| w.0).collect();
     // after the current update: a window can't be removed while it is the one being updated
     cx.defer(move |cx| {
@@ -578,7 +563,7 @@ fn run_in_main(run: Run, window: &mut Window, cx: &mut App) {
     }
     let before: Vec<WindowId> = cx.windows().into_iter().map(|w| w.window_id()).collect();
     cx.set_global(Host(None));
-    gpui_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
+    crate::gpui_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
     let wins: Vec<AnyWindowHandle> = h.wins.borrow().iter().map(|w| w.0).collect();
     let main = h.main;
     let restore = h.restore;

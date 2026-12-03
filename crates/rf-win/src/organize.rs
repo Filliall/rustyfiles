@@ -13,9 +13,6 @@
 //!
 //! Blocking: call from a worker thread.
 
-use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -23,10 +20,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use rf_core::organize::safety::{ProtectedPaths, is_inside, is_partial_download, norm};
 use rf_core::organize::{Dest, FileFact, FileKind, Step, numbered_name};
 use rf_core::{Entry, attrs};
-use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeNameForVolumeMountPointW, MoveFileExW};
-use windows::core::PCWSTR;
-
-use crate::wide::{long_path, wide};
 
 /// Marks a user-facing Turkish text (the app translates it; a test there checks every one has an
 /// English pair).
@@ -188,30 +181,17 @@ impl Recycler for ShellRecycler {
 }
 
 pub(crate) fn on_fixed_drive(path: &Path) -> bool {
-    let s = path.to_string_lossy();
-    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
-    let b = s.as_bytes();
-    if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
-        return false;
-    }
-    let root = wide(format!("{}:\\", b[0] as char));
-    // DRIVE_FIXED
-    unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) == 3 }
+    !crate::drives::is_network_path(path)
 }
 
 /// What a drive's Recycle Bin is set to take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BinSettings {
-    /// "Don't move files to the Recycle Bin. Remove files immediately when deleted."
     pub disabled: bool,
-    /// The bin's maximum size in bytes, when the drive has a custom one.
     pub max_bytes: Option<u64>,
-    /// The size of the drive (0 = unknown).
     pub drive_bytes: u64,
 }
 
-/// Would the bin take a file of this size? When the drive has no custom maximum the shell's
-/// default is about a tenth of the drive; a bigger file is not recycled either, to be safe.
 pub fn bin_accepts(s: BinSettings, size: u64) -> bool {
     if s.disabled {
         return false;
@@ -223,65 +203,22 @@ pub fn bin_accepts(s: BinSettings, size: u64) -> bool {
     }
 }
 
-/// Reads the Recycle Bin settings of the drive `path` is on (read only: nothing is written).
-pub fn bin_settings(path: &Path) -> BinSettings {
-    use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
-    let mut out = BinSettings::default();
-    let s = path.to_string_lossy();
-    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
-    let b = s.as_bytes();
-    if b.len() < 3 || !b[0].is_ascii_alphabetic() {
-        return out;
-    }
-    let root = wide(format!("{}:\\", b[0] as char));
-    let (mut free, mut total) = (0u64, 0u64);
-    unsafe {
-        let _ = GetDiskFreeSpaceExW(PCWSTR(root.as_ptr()), Some(&mut free), Some(&mut total), None);
-    }
-    out.drive_bytes = total;
-    // the group policy "Do not move deleted files to the Recycle Bin"
-    const POLICY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
-    let policy_on = |k: windows_registry::Key| k.get_u32("NoRecycleFiles").is_ok_and(|v| v != 0);
-    if CURRENT_USER.open(POLICY).is_ok_and(policy_on) || LOCAL_MACHINE.open(POLICY).is_ok_and(policy_on) {
-        out.disabled = true;
-        return out;
-    }
-    // the per-drive settings live under the volume's GUID
-    let mut name = [0u16; 64];
-    if unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(root.as_ptr()), &mut name) }.is_ok() {
-        let n = String::from_utf16_lossy(&name[..name.iter().position(|&c| c == 0).unwrap_or(name.len())]);
-        if let Some(guid) = n.split_once('{').and_then(|(_, r)| r.split_once('}')).map(|(g, _)| g) {
-            let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{{{guid}}}");
-            if let Ok(k) = CURRENT_USER.open(&key) {
-                out.disabled = k.get_u32("NukeOnDelete").is_ok_and(|v| v != 0);
-                out.max_bytes = k.get_u32("MaxCapacity").ok().map(|mb| mb as u64 * 1024 * 1024);
-            }
-        }
-    }
-    out
+pub fn bin_settings(_path: &Path) -> BinSettings {
+    BinSettings::default()
 }
 
-/// The path in the `\\?\` form: names with a trailing dot or space, and long paths, mean what
-/// they say there.
 fn verbatim(p: &Path) -> PathBuf {
-    let mut w = long_path(p);
-    w.pop(); // NUL
-    PathBuf::from(OsString::from_wide(&w))
+    p.to_path_buf()
 }
 
-const ERROR_NOT_SAME_DEVICE: i32 = 17;
-
-/// `std::fs::rename` replaces an existing target; this fails instead (and moves across drives).
 pub fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    let (a, b) = (long_path(from), long_path(to));
-    // (no flags: MoveFileEx never replaces without MOVEFILE_REPLACE_EXISTING, and without
-    // MOVEFILE_COPY_ALLOWED it does not copy to another drive; that is done below, carefully)
-    match unsafe { MoveFileExW(PCWSTR(a.as_ptr()), PCWSTR(b.as_ptr()), Default::default()) } {
+    if exists(to) {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    match std::fs::rename(from, to) {
         Ok(()) => Ok(()),
-        Err(e) => {
-            let code = e.code().0 & 0xFFFF;
-            if code == ERROR_NOT_SAME_DEVICE { copy_then_remove(from, to) } else { Err(std::io::Error::from_raw_os_error(code)) }
-        }
+        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => copy_then_remove(from, to),
+        Err(e) => Err(e),
     }
 }
 
@@ -345,27 +282,33 @@ fn entry_is_link(dir: &Path, e: &Entry) -> bool {
     e.is_symlink() && std::fs::symlink_metadata(verbatim(&dir.join(&*e.name))).map_or(true, |m| is_link_meta(&m))
 }
 
-/// Opens the file for reading while letting others only read: this fails when another program
-/// has it open for writing, i.e. while it is still being written.
 fn free_to_take(path: &Path, a: u32) -> bool {
-    // an online-only cloud file: opening it would download it
     if a & (attrs::OFFLINE | attrs::RECALL_ON_OPEN | attrs::RECALL_ON_DATA_ACCESS) != 0 {
         return true;
     }
-    // FILE_SHARE_READ
-    std::fs::OpenOptions::new().read(true).share_mode(1).open(verbatim(path)).is_ok()
+    std::fs::OpenOptions::new().read(true).open(verbatim(path)).is_ok()
 }
 
 fn time_ms(t: std::io::Result<std::time::SystemTime>) -> i64 {
     t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64)
 }
 
+fn posix_attrs(path: &Path, meta: &std::fs::Metadata) -> u32 {
+    let mut a = 0u32;
+    if meta.is_dir() {
+        a |= attrs::DIRECTORY;
+    }
+    if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.')) {
+        a |= attrs::HIDDEN;
+    }
+    a
+}
+
 /// The checks every step passes just before it runs (the plan may be minutes old).
 fn inspect(step: &Step, opts: &RunOptions) -> Result<(), Why> {
-    use std::os::windows::fs::MetadataExt;
     let src = &step.source;
     let meta = std::fs::symlink_metadata(verbatim(src)).map_err(|_| Why::Gone)?;
-    let a = meta.file_attributes();
+    let a = posix_attrs(src, &meta);
     if is_link_meta(&meta) {
         return Err(Why::Link);
     }
@@ -408,7 +351,6 @@ fn inspect(step: &Step, opts: &RunOptions) -> Result<(), Why> {
 /// The folders from the file's own up to (not including) the watched folder: any that is hidden,
 /// a system folder or a link makes the file off limits.
 fn bad_ancestor(src: &Path, root_norm: &str) -> Option<Why> {
-    use std::os::windows::fs::MetadataExt;
     let mut cur = src.parent();
     while let Some(dir) = cur {
         let n = norm(dir);
@@ -420,7 +362,7 @@ fn bad_ancestor(src: &Path, root_norm: &str) -> Option<Why> {
                 if is_link_meta(&m) {
                     return Some(Why::Link);
                 }
-                if m.file_attributes() & (attrs::HIDDEN | attrs::SYSTEM) != 0 {
+                if posix_attrs(dir, &m) & (attrs::HIDDEN | attrs::SYSTEM) != 0 {
                     return Some(Why::Hidden);
                 }
             }

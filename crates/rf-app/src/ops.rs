@@ -9,9 +9,6 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use rf_win::ctxmenu::MenuOutcome;
 use rf_win::fileops::{self, Transfer};
-use windows::Win32::Foundation::POINT;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
-use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use crate::folder_view::FolderView;
 use rf_win::ctxmenu::ExtraItem;
@@ -1224,17 +1221,12 @@ impl FolderView {
         // (until the menu is answered: see `native_menu`)
         self.native_menu = true;
         cx.notify();
-        // Read Shift here: the shell thread has its own input state.
-        let extended = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
+        let extended = false;
         rf_win::sta::run(move |owner| {
-            let mut pt = POINT::default();
-            unsafe {
-                let _ = GetCursorPos(&mut pt);
-            }
             let r = if background {
-                rf_win::ctxmenu::show_for_background(owner, &dir, (pt.x, pt.y), extended, &extra)
+                rf_win::ctxmenu::show_for_background(owner, &dir, (0, 0), extended, &extra)
             } else {
-                rf_win::ctxmenu::show_for_items(owner, &items, (pt.x, pt.y), extended, &extra)
+                rf_win::ctxmenu::show_for_items(owner, &items, (0, 0), extended, &extra)
             };
             let r = r.unwrap_or_else(|e| {
                 log::warn!("context menu: {e:#}");
@@ -1357,10 +1349,7 @@ impl FolderView {
 /// [`drag_paths_out`] for items of an FTP server: downloaded on a thread of their own into a temp folder first, then dragged as real
 /// files that may only be copied.
 fn drag_ftp_items_out(items: Vec<(String, bool)>) {
-    let ui_thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
-    unsafe {
-        let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-    }
+    let ui_thread = 0u32;
     std::thread::spawn(move || {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         let dest = crate::archive_view::temp_root().join(format!("ftp-{stamp:x}"));
@@ -1432,10 +1421,7 @@ fn paste_as_file(what: Pasted, dir: PathBuf, view: WeakEntity<FolderView>, cx: &
 }
 
 pub(crate) fn drag_archive_items_out(items: Vec<PathBuf>) {
-    let ui_thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
-    unsafe {
-        let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-    }
+    let ui_thread = 0u32;
     std::thread::spawn(move || {
         let real = match crate::archive_view::extract_items(&items, &|| false, &mut |_| {}) {
             Ok(r) => r,
@@ -1458,10 +1444,7 @@ pub(crate) fn drag_paths_out(items: Vec<PathBuf>) {
         if items.is_empty() {
             return;
         }
-        let ui_thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
-        unsafe {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-        }
+        let ui_thread = 0u32;
         rf_win::sta::run_drag(move |owner| {
             if let Err(e) = rf_win::dnd::drag_out(owner, ui_thread, &items) {
                 log::warn!("drag: {e:#}");
@@ -1484,11 +1467,7 @@ impl FolderView {
             .collect();
         let (tx, rx) = oneshot::channel::<Option<u32>>();
         rf_win::sta::run(move |owner| {
-            let mut pt = POINT::default();
-            unsafe {
-                let _ = GetCursorPos(&mut pt);
-            }
-            let _ = tx.send(rf_win::ctxmenu::show_simple(owner, (pt.x, pt.y), &items));
+            let _ = tx.send(rf_win::ctxmenu::show_simple(owner, (0, 0), &items));
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Some(id)) = rx.await {
@@ -1723,15 +1702,14 @@ mod tests {
 /// Moving them anyway took the source's own files away, and Windows refused the drop outright before the GPUI fork chose an effect
 /// the source allows: a file dragged from an archive onto the desktop did nothing (2026-11-18).
 pub(crate) fn drop_transfer(sources: &[std::path::PathBuf], dest: &std::path::Path, ctrl: bool, shift: bool) -> rf_win::fileops::Transfer {
-    use gpui_windows::dnd_hint;
+    use crate::gpui_windows::dnd_hint;
     let kind = rf_win::dnd::default_transfer(sources, dest, ctrl, shift);
     if kind == rf_win::fileops::Transfer::Move && dnd_hint::allowed() & dnd_hint::MOVE == 0 { rf_win::fileops::Transfer::Copy } else { kind }
 }
 
 pub(crate) fn drop_on_program(program: PathBuf, files: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
-    let ctrl = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 } || gpui_windows::dnd_hint::allowed() & gpui_windows::dnd_hint::MOVE == 0;
-    let shift = unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 };
+    let ctrl = crate::gpui_windows::dnd_hint::allowed() & crate::gpui_windows::dnd_hint::MOVE == 0;
+    let shift = false;
     let window = window.window_handle();
     let (tx, rx) = futures::channel::oneshot::channel();
     // COM work must not queue behind the shell STA's own modal drag.

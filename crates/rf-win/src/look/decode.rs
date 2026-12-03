@@ -207,34 +207,8 @@ fn svg(bytes: &[u8], max_side: u32) -> anyhow::Result<Decoded> {
     Ok(Decoded { source: DecodedSource::Image, frames: vec![(Bgra { width: pw, height: ph, data }, 0)], orientation: 1, exif: Vec::new(), width: w.round() as u32, height: h.round() as u32 })
 }
 
-/// Windows Imaging Component: kurulu codec'ler (HEIC, AVIF, JXL, JPEG XR, kamera RAW…).
-fn wic(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
-    use windows::Win32::Foundation::GENERIC_READ;
-    use windows::Win32::Graphics::Imaging::*;
-    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-    use windows::core::{Interface, PCWSTR};
-    crate::shell::ensure_com();
-    let w = crate::wide::wide(path);
-    unsafe {
-        let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let dec = f.CreateDecoderFromFilename(PCWSTR(w.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
-        let frame = dec.GetFrame(0)?;
-        let (mut fw, mut fh) = (0u32, 0u32);
-        frame.GetSize(&mut fw, &mut fh)?;
-        let (nw, nh) = fit(fw, fh, max_side);
-        let mut src: IWICBitmapSource = frame.cast()?;
-        if (nw, nh) != (fw, fh) {
-            let sc = f.CreateBitmapScaler()?;
-            sc.Initialize(&src, nw, nh, WICBitmapInterpolationModeFant)?;
-            src = sc.cast()?;
-        }
-        let conv = f.CreateFormatConverter()?;
-        conv.Initialize(&src, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
-        let stride = nw * 4;
-        let mut data = vec![0u8; (stride * nh) as usize];
-        conv.CopyPixels(std::ptr::null(), stride, &mut data)?;
-        Ok(Decoded { source: DecodedSource::WindowsCodec, frames: vec![(Bgra { width: nw, height: nh, data }, 0)], orientation: 1, exif: Vec::new(), width: fw, height: fh })
-    }
+fn wic(_path: &Path, _max_side: u32) -> anyhow::Result<Decoded> {
+    Err(anyhow!("WIC not available on Linux"))
 }
 
 /// Kamera RAW dosyasının içine gömülü en büyük JPEG önizleme.
@@ -445,20 +419,7 @@ pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
             }
         }
     }
-    use windows::Win32::Foundation::GENERIC_READ;
-    use windows::Win32::Graphics::Imaging::*;
-    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-    use windows::core::PCWSTR;
-    crate::shell::ensure_com();
-    let w = crate::wide::wide(path);
-    unsafe {
-        let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let dec = f.CreateDecoderFromFilename(PCWSTR(w.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
-        let frame = dec.GetFrame(0).ok()?;
-        let (mut fw, mut fh) = (0u32, 0u32);
-        frame.GetSize(&mut fw, &mut fh).ok()?;
-        Some((fw, fh))
-    }
+    None
 }
 
 /// Resmi tam çözünürlükte (en uzun kenar en çok `max_side`) çözer; sırayla dener.

@@ -7,7 +7,6 @@ mod app_icon;
 mod background;
 mod cut_marks;
 pub mod bench;
-mod fast_start;
 mod bench_view;
 mod brand;
 mod settings_transfer;
@@ -26,13 +25,8 @@ mod command_palette;
 mod conflict_dialog;
 mod ctx_menu;
 mod disk_usage;
-pub mod dock;
-mod desktop_page;
-mod dock_page;
 mod fluent_menu;
 mod flyout;
-mod glass;
-mod glass_watch;
 mod liquid;
 mod layout_panel;
 mod git_ui;
@@ -52,26 +46,18 @@ mod logfile;
 mod layouts;
 pub mod look;
 mod image_cache;
-mod installer;
 mod open_rules_page;
 mod ops;
 mod multi_rename;
 mod organizer;
-mod picker;
 mod nav_touch;
 mod ui_stall;
 mod places;
 mod settings;
 mod settings_merge;
-mod shellless;
-pub mod shell;
-mod snip;
-mod shell_view;
 mod select_box;
 mod settings_view;
 mod share;
-mod taskbar_preview;
-mod update_splash;
 mod shelf_view;
 mod status_center;
 mod transfer_view;
@@ -98,6 +84,13 @@ mod theme;
 mod themes;
 mod thumb_cache;
 mod workspace;
+
+mod win_ui_stubs;
+pub use win_ui_stubs::{dock, shell};
+pub(crate) use win_ui_stubs::{
+    desktop_page, dock_page, fast_start, glass, glass_watch, gpui_windows, installer, picker, shell_view, shellless,
+    snip, taskbar_preview, update_splash,
+};
 
 use std::path::PathBuf;
 
@@ -213,155 +206,8 @@ pub(crate) enum DialogReg {
 /// the copy registered now is never deleted, all of it runs under a lock every rustyfiles process takes (two builds starting
 /// together, as at an update, deleted each other's copy), and a registration of ours whose DLL is gone, with no copy to point it at
 /// instead, is removed. Returns whether the registration changed.
-pub(crate) fn dialog_registration(mode: DialogReg) -> anyhow::Result<bool> {
-    use rf_win::dialog_reg as reg;
-    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(|| anyhow::anyhow!("no LOCALAPPDATA"))?).join("rustyfiles").join("dialog");
-    // nothing of ours registered and no copies kept: nothing to follow, and no folder is made (issue 657: the portable copy made
-    // %LocalAppData%\rustyfiles at every start)
-    if mode == DialogReg::Follow && !root.exists() && !reg::any_ours(reg::CLASSES) {
-        return Ok(false);
-    }
-    let _ = std::fs::create_dir_all(&root);
-    let _lock = FileLock::take(&root.join(".lock"));
-    let dll = if mode == DialogReg::Enable || reg::any_ours(reg::CLASSES) { dialog_copy(&root) } else { None };
-    let mut changed = match (mode, &dll) {
-        (DialogReg::Enable, Some(dll)) => {
-            reg::enable(dll, reg::CLASSES)?;
-            true
-        }
-        (DialogReg::Enable, None) => anyhow::bail!("{} could not be copied from next to rustyfiles.exe", reg::DLL_NAME),
-        (DialogReg::Follow, Some(dll)) => reg::point_to(dll, reg::CLASSES),
-        (DialogReg::Follow, None) => false,
-    };
-    if reg::drop_dangling(reg::CLASSES) {
-        log::warn!("file dialogs: the registered DLL is gone; Windows' own dialog is back");
-        changed = true;
-    }
-    let mut keep: Vec<PathBuf> = reg::registered_paths(reg::CLASSES).iter().filter_map(|p| std::path::Path::new(p).parent().map(PathBuf::from)).collect();
-    keep.extend(dll.as_deref().and_then(|d| std::path::Path::new(d).parent().map(PathBuf::from)));
-    delete_old_copies(&root, &keep);
-    Ok(changed)
-}
-
-/// Deletes the copies under `root` except those in `keep` (one registered now: another build may have just registered it). A copy
-/// whose DLL an app has loaded stays whole, so the loaded DLL still finds rustyfiles-exe.txt.
-fn delete_old_copies(root: &std::path::Path, keep: &[PathBuf]) {
-    let same = |a: &std::path::Path, b: &std::path::Path| a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy());
-    let Ok(rd) = std::fs::read_dir(root) else { return };
-    for e in rd.flatten() {
-        let p = e.path();
-        if !p.is_dir() || keep.iter().any(|k| same(k, &p)) {
-            continue;
-        }
-        let lib = p.join(rf_win::dialog_reg::DLL_NAME);
-        if std::fs::remove_file(&lib).is_ok() || !lib.exists() {
-            let _ = std::fs::remove_dir_all(&p);
-        }
-    }
-}
-
-#[cfg(test)]
-mod dialog_copy_tests {
-    use std::os::windows::fs::OpenOptionsExt as _;
-
-    #[test]
-    fn the_registered_copy_and_loaded_copies_survive_the_clean_up() {
-        let root = std::env::temp_dir().join(format!("rf-dlgcopies-{}", std::process::id()));
-        let make = |name: &str| {
-            let d = root.join(name);
-            std::fs::create_dir_all(&d).unwrap();
-            std::fs::write(d.join(rf_win::dialog_reg::DLL_NAME), b"x").unwrap();
-            std::fs::write(d.join("rustyfiles-exe.txt"), b"x").unwrap();
-            d
-        };
-        let (registered, old, loaded) = (make("0.8.6-a"), make("0.8.5-b"), make("0.8.4-c"));
-        std::fs::write(root.join(".lock"), b"").unwrap();
-        // (an app holding the DLL: no delete sharing)
-        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(loaded.join(rf_win::dialog_reg::DLL_NAME)).unwrap();
-        let upper = std::path::PathBuf::from(registered.to_string_lossy().to_uppercase());
-        super::delete_old_copies(&root, &[upper]);
-        assert!(registered.join(rf_win::dialog_reg::DLL_NAME).exists(), "the registered copy was deleted");
-        assert!(!old.exists());
-        assert!(loaded.join(rf_win::dialog_reg::DLL_NAME).exists() && loaded.join("rustyfiles-exe.txt").exists());
-        assert!(root.join(".lock").exists());
-        drop(held);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-}
-
-/// This build's copy of the dialog DLL under `root` (made when missing), with `rustyfiles-exe.txt` beside it.
-fn dialog_copy(root: &std::path::Path) -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    let src = exe.with_file_name(rf_win::dialog_reg::DLL_NAME);
-    let meta = std::fs::metadata(&src).ok()?;
-    let stamp = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    let dir = root.join(format!("{}-{:x}-{:x}", env!("CARGO_PKG_VERSION"), meta.len(), stamp));
-    let dst = dir.join(rf_win::dialog_reg::DLL_NAME);
-    if !dst.exists() {
-        std::fs::create_dir_all(&dir).ok()?;
-        grant_app_packages(&dir);
-        let part = dir.join("rustyfiles_dialog.dll.part");
-        std::fs::copy(&src, &part).ok()?;
-        std::fs::rename(&part, &dst).ok()?;
-    }
-    let _ = std::fs::write(dir.join("rustyfiles-exe.txt"), exe.display().to_string());
-    Some(dst.display().to_string())
-}
-
-/// A lock across processes: a file held open with no sharing. Waits up to three seconds for it, then goes on without it (better
-/// than never registering).
-struct FileLock(#[allow(dead_code)] Option<std::fs::File>);
-
-impl FileLock {
-    fn take(path: &std::path::Path) -> FileLock {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        for _ in 0..60 {
-            if let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(path) {
-                return FileLock(Some(f));
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        FileLock(None)
-    }
-}
-
-/// Packaged apps' file pickers run in PickerHost.exe, which can only load the registered DLL if
-/// app packages may read it; LocalAppData gives them no access, and the failed load makes the
-/// picker fail (Snipping Tool crashed on Save as). Read and execute for ALL APPLICATION PACKAGES
-/// and ALL RESTRICTED APPLICATION PACKAGES, inherited by the files copied in after.
-fn grant_app_packages(dir: &std::path::Path) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let _ = std::process::Command::new("icacls")
-        .arg(dir)
-        .args(["/grant", "*S-1-15-2-1:(OI)(CI)(RX)", "*S-1-15-2-2:(OI)(CI)(RX)"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .status();
-}
-
-#[cfg(test)]
-mod grant_tests {
-    #[test]
-    fn app_packages_can_read_the_dialog_folder() {
-        let dir = std::env::temp_dir().join(format!("rf-grant-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        super::grant_app_packages(&dir);
-        let file = dir.join("rustyfiles_dialog.dll");
-        std::fs::write(&file, b"x").unwrap();
-        // the file copied in after inherits the grant; SDDL (SIDs, not localized names):
-        // AC is ALL APPLICATION PACKAGES, S-1-15-2-2 ALL RESTRICTED APPLICATION PACKAGES
-        let saved = std::env::temp_dir().join(format!("rf-grant-{}.acl", std::process::id()));
-        std::process::Command::new("icacls").arg(&file).arg("/save").arg(&saved).output().unwrap();
-        let raw = std::fs::read(&saved).unwrap();
-        let words: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        let sddl = String::from_utf16_lossy(&words);
-        let _ = std::fs::remove_file(&saved);
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(sddl.contains("(A;ID;0x1200a9;;;AC)"), "{sddl}");
-        assert!(sddl.contains("(A;ID;0x1200a9;;;S-1-15-2-2)"), "{sddl}");
-    }
+pub(crate) fn dialog_registration(_mode: DialogReg) -> anyhow::Result<bool> {
+    Ok(false)
 }
 
 /// Opens a rustyfiles window. `start = None` restores the session (first window) or opens Home.
@@ -406,22 +252,14 @@ pub fn open_main_window_in_front_at(
     cx: &mut App,
 ) -> Option<rf_win::switcher::activate::Outcome> {
     let (handle, ws) = open_main_window_handle(start, None, bounds, cx)?;
-    let hwnd = handle.update(cx, |_, window, _| look::window::hwnd_of(window)).ok().filter(|h| *h != 0)?;
-    let outcome = rf_win::switcher::activate::activate(&mut rf_win::switcher::activate::Win32Ops, hwnd);
     let _ = handle.update(cx, |_, window, _| {
+        window.activate_window();
         let ws = ws.clone();
-        // Once the first frame draws (and any closing context-menu popup finishes destroying on the
-        // next loop turn), ensure the new window keeps foreground if our app still owns it and focus
-        // its active folder view so keyboard input works right away.
         window.on_next_frame(move |window, cx| {
-            let hwnd = look::window::hwnd_of(window);
-            if hwnd != 0 && !rf_win::window::is_foreground(hwnd) && rf_win::window::app_in_front() {
-                rf_win::switcher::activate::activate(&mut rf_win::switcher::activate::Win32Ops, hwnd);
-            }
             ws.update(cx, |ws, cx| ws.focus_active(window, cx));
         });
     });
-    Some(outcome)
+    Some(rf_win::switcher::activate::Outcome::Done)
 }
 
 fn open_main_window_handle(
@@ -549,16 +387,13 @@ pub(crate) fn restart(cx: &mut App) {
 /// A restarted rustyfiles: waits (up to ten seconds) for the one that started it to end, so that it does not hand its start to
 /// that one as a second launch does.
 fn wait_for_the_old_one() {
-    let Some(pid) = std::env::var(AFTER_EXIT_ENV).ok().and_then(|p| p.trim().parse::<u32>().ok()) else { return };
-    // (not inherited by what this process starts)
+    let Some(pid) = std::env::var(AFTER_EXIT_ENV).ok().and_then(|p| p.trim().parse::<i32>().ok()) else { return };
     unsafe { std::env::remove_var(AFTER_EXIT_ENV) };
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
-    // SAFETY: a handle to wait on, closed right after
-    unsafe {
-        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-            let _ = WaitForSingleObject(h, 10_000);
-            let _ = windows::Win32::Foundation::CloseHandle(h);
+    for _ in 0..100 {
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            break;
         }
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
 
@@ -620,8 +455,8 @@ pub fn main() {
     // before any shell icon/thumbnail work: see keep_gdiplus_alive (loader-lock deadlock)
     rf_win::thumbs::keep_gdiplus_alive();
     // Logs go to stderr and to rustyfiles.log in the settings folder; override the level with
-    // RUST_LOG. The hybrid renderer (gpui_windows) logs its GPU/CPU switches at info level.
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,gpui_windows=info"))
+    // RUST_LOG. The hybrid renderer (crate::gpui_windows) logs its GPU/CPU switches at info level.
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,crate::gpui_windows=info"))
         .target(env_logger::Target::Pipe(Box::new(logfile::Tee::new())))
         .format_timestamp_millis()
         .init();
@@ -684,7 +519,7 @@ pub fn main() {
     // with its error, and the first one that is there opens instead; `first_taken` is how many arguments that used up
     let mut first_taken = 1;
     let arg = match arg {
-        Some(a) if std::env::args().nth(2).is_some() && !a.starts_with("::") && !a.to_ascii_lowercase().starts_with("shell:") && !a.starts_with("/") && !a.starts_with('-') && !std::path::Path::new(&a).exists() => {
+        Some(a) if std::env::args().nth(2).is_some() && !a.starts_with("::") && !a.to_ascii_lowercase().starts_with("shell:") && !a.starts_with('-') && !std::path::Path::new(&a).exists() => {
             let later = std::env::args()
                 .enumerate()
                 .skip(2)
@@ -746,21 +581,10 @@ pub fn main() {
             // a browsable archive (DirectLook's "rustyfiles'ta aç") opens like a folder, here
             let archive = !shell_namespace && archive_view::is_browsable(std::path::Path::new(&arg));
             if is_dir == Some(false) && !archive {
-                // Explorer opens folders through the verb we took over: what we just handed it may
-                // come straight back. Never ping-pong; a path is then shown here (with its error).
-                rf_win::handover::trace("main: not a folder for us (or a namespace we do not list): to Explorer unless it just came from there");
-                if !rf_win::default_fm::forwarded_recently(&arg) {
-                    rf_win::default_fm::note_forward(&arg);
-                    rf_win::handover::trace("main: handed to Explorer, this process ends");
-                    rf_win::explorer_catch::quiet_for(std::time::Duration::from_secs(5));
-                    let _ = std::process::Command::new("explorer.exe").arg(&arg).spawn();
-                    return;
-                }
                 if shell_namespace {
                     return;
                 }
-                // a file that came back (an archive type Windows browses but we don't, e.g. .cpio):
-                // its folder, with the file selected
+                // A regular file on the command line opens its parent folder with the file selected.
                 let p = PathBuf::from(&arg);
                 if let (Some(dir), Some(name)) = (p.parent().filter(|_| p.is_file()), p.file_name()) {
                     start = Some(Location::Path(dir.to_path_buf()));
@@ -935,9 +759,9 @@ pub fn main() {
     }
 
     // a drag of files that live inside the source (a mail's attachment, a browser's image) is dropped as files (see rf_win::vfiles)
-    gpui_windows::dnd_hint::set_virtual_reader(rf_win::vfiles::drag_paths);
+    crate::gpui_windows::dnd_hint::set_virtual_reader(rf_win::vfiles::drag_paths);
     // (issue 590: files another program makes in %TEMP% for a drag and takes away after it are kept at the drop)
-    gpui_windows::dnd_hint::set_drop_keeper(rf_win::vfiles::keep_dropped);
+    crate::gpui_windows::dnd_hint::set_drop_keeper(rf_win::vfiles::keep_dropped);
     // (the first window on the CPU renderer or on the card: what this machine was like the last time, see `fast_start`)
     fast_start::before_app(!dock && !bar_preview && pick.is_none() && !quick_search && !snip_only && !no_window && !open_look_settings);
     start_mark("before the app");

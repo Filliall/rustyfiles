@@ -457,37 +457,11 @@ pub(super) fn minidump(path: &Path, tr: Tr) -> Result<String> {
 
 // ---------------------------------------------------------------- prefetch
 
-#[link(name = "ntdll")]
-unsafe extern "system" {
-    fn RtlGetCompressionWorkSpaceSize(format: u16, buffer_size: *mut u32, fragment_size: *mut u32) -> i32;
-    fn RtlDecompressBufferEx(format: u16, out: *mut u8, out_size: u32, input: *const u8, in_size: u32, final_size: *mut u32, workspace: *mut core::ffi::c_void) -> i32;
-}
-
-/// Windows 8 and later store prefetch files compressed ("MAM", Xpress Huffman): Windows' own
-/// decompressor opens them.
 fn prefetch_bytes(raw: Vec<u8>) -> Result<Vec<u8>> {
     if !raw.starts_with(b"MAM") {
         return Ok(raw);
     }
-    const XPRESS_HUFF: u16 = 4;
-    let size = u32le(&raw, 4).context("Prefetch dosyası okunamadı")?;
-    if size > 64 << 20 {
-        bail!("Prefetch dosyası okunamadı");
-    }
-    let mut out = vec![0u8; size as usize];
-    let (mut ws, mut frag, mut done) = (0u32, 0u32, 0u32);
-    unsafe {
-        if RtlGetCompressionWorkSpaceSize(XPRESS_HUFF, &mut ws, &mut frag) != 0 {
-            bail!("Prefetch dosyası açılamadı");
-        }
-        let mut workspace = vec![0u8; ws as usize];
-        let st = RtlDecompressBufferEx(XPRESS_HUFF, out.as_mut_ptr(), size, raw[8..].as_ptr(), (raw.len() - 8) as u32, &mut done, workspace.as_mut_ptr().cast());
-        if st != 0 {
-            bail!("Prefetch dosyası açılamadı");
-        }
-    }
-    out.truncate(done as usize);
-    Ok(out)
+    bail!("Compressed Windows Prefetch files are not supported on Linux")
 }
 
 /// (program, run count, last runs as Unix ms, files it loaded) of a decompressed prefetch file.

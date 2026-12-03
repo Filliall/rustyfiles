@@ -40,15 +40,9 @@ pub fn mark(text: &str) {
 
 /// (idle, kernel + user) CPU time of the whole machine, in 100 ns units.
 fn cpu_times() -> Option<(u64, u64)> {
-    use windows::Win32::Foundation::FILETIME;
-    use windows::Win32::System::Threading::GetSystemTimes;
-    let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
-    unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).ok()? };
-    let n = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
-    Some((n(idle), n(kernel) + n(user)))
+    None
 }
 
-/// How busy the whole machine was between two readings of `cpu_times`, in percent.
 fn busy_percent(from: Option<(u64, u64)>) -> String {
     match (from, cpu_times()) {
         (Some((i0, t0)), Some((i1, t1))) if t1 > t0 => format!("{:.0} %", 100.0 * (1.0 - (i1 - i0) as f64 / (t1 - t0) as f64)),
@@ -56,26 +50,7 @@ fn busy_percent(from: Option<(u64, u64)>) -> String {
     }
 }
 
-/// How this process was started: its priority class and whether Windows throttles it (the dialog is a process
-/// started by another program, which may be running at a lower class, and a throttled one runs on slow cores).
-pub fn process_facts(what: &str) {
-    if !on() {
-        return;
-    }
-    use windows::Win32::System::Threading::{
-        GetCurrentProcess, GetPriorityClass, GetProcessInformation, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling,
-    };
-    unsafe {
-        let me = GetCurrentProcess();
-        let class = GetPriorityClass(me);
-        let mut st = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: 0, StateMask: 0 };
-        let ok = GetProcessInformation(me, ProcessPowerThrottling, &mut st as *mut _ as *mut std::ffi::c_void, std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32).is_ok();
-        mark(&format!(
-            "{what}: process priority class 0x{class:x} (0x20 normal, 0x4000 below normal, 0x40 idle), power throttling control 0x{:x} state 0x{:x} (asked ok: {ok})",
-            st.ControlMask, st.StateMask
-        ));
-    }
-}
+pub fn process_facts(_what: &str) {}
 
 /// What the pane has done for the current target.
 #[derive(Default)]

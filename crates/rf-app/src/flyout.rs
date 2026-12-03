@@ -1,200 +1,139 @@
-//! Windows 11 style flyouts with arbitrary content (the "Layout" panel…): a borderless
-//! Acrylic popup window under a toolbar button, as tall as its content, closed by clicking
-//! elsewhere or Esc. Menus use `fluent_menu`; this is for panels with controls.
-//!
-//! Opened from a window that shows glass the flyout is drawn on glass itself (`glass_watch::PopupGlass`) and its controls take the
-//! liquid look; until the glass runs, and for good if it fails, it paints a plain panel fill.
+//! In-window flyouts with arbitrary content (the "Layout" panel…): a floating card under a
+//! toolbar button, clamped inside the window viewport, closed by clicking elsewhere or Esc.
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::v_flex;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::glass_watch::{self, PopupGlass};
 use crate::theme::Palette;
 
 /// Builds the flyout content on every frame (so it always shows the current state).
 pub type Body = Rc<dyn Fn(&Palette, &mut Window, &mut App) -> AnyElement>;
 
 struct Host {
-    window: Option<AnyWindowHandle>,
+    owner: Option<AnyWindowHandle>,
+    view: Option<Entity<FlyoutView>>,
     key: &'static str,
-    /// When a flyout closed itself (focus left): a click on its button right after is the
-    /// click that closed it, not a request to reopen.
     closed: Option<(&'static str, Instant)>,
 }
 impl Global for Host {}
 
 fn host(cx: &mut App) -> &mut Host {
     if !cx.has_global::<Host>() {
-        cx.set_global(Host { window: None, key: "", closed: None });
+        cx.set_global(Host { owner: None, view: None, key: "", closed: None });
     }
     cx.global_mut::<Host>()
 }
 
 /// Whether a flyout is open (toolbar buttons hide their tooltips meanwhile).
 pub fn is_open(cx: &App) -> bool {
-    cx.try_global::<Host>().is_some_and(|h| h.window.is_some())
+    cx.try_global::<Host>().is_some_and(|h| h.view.is_some())
+}
+
+/// The open in-window flyout for `window`, painted as a top overlay by the workspace.
+pub fn current(window: &Window, cx: &App) -> Option<Entity<FlyoutView>> {
+    let h = cx.try_global::<Host>()?;
+    (h.owner == Some(window.window_handle())).then(|| h.view.clone()).flatten()
 }
 
 /// Closes the open flyout, if any.
 pub fn close(cx: &mut App) {
-    if let Some(w) = host(cx).window.take() {
-        gpui_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
-        let _ = w.update(cx, |_, window, _| window.remove_window());
+    let owner = {
+        let h = host(cx);
+        h.view = None;
+        h.owner.take()
+    };
+    if let Some(w) = owner {
+        let _ = w.update(cx, |_, window, _| window.refresh());
     }
 }
 
 /// Opens (or, when the same one is open, closes) the flyout `key` under `pos` (owner window
 /// coordinates, the flyout's top-left), `width` logical pixels wide.
-pub fn toggle(key: &'static str, pos: Point<Pixels>, width: f32, body: Body, explorer_style: bool, owner: &mut Window, cx: &mut App) {
+pub fn toggle(key: &'static str, pos: Point<Pixels>, width: f32, body: Body, _explorer_style: bool, owner: &mut Window, cx: &mut App) {
     let h = host(cx);
-    if h.window.is_some() && h.key == key {
+    if h.view.is_some() && h.key == key {
         close(cx);
         return;
     }
-    if h.closed.is_some_and(|(k, t)| k == key && t.elapsed() < Duration::from_millis(350)) {
+    if h.closed.is_some_and(|(k, t)| k == key && t.elapsed() < Duration::from_millis(250)) {
         h.closed = None;
         return;
     }
     close(cx);
-    let vw = f32::from(owner.viewport_size().width);
-    let x = f32::from(pos.x).min(vw - width - 8.).max(8.);
-    let mut origin = owner.bounds().origin + point(px(x), pos.y);
-    // and inside the owner's display: a window that reaches over onto the next monitor must not take its flyout there (issue 47)
-    if let Some(area) = owner.display(cx).map(|d| d.bounds()) {
-        let right = area.origin.x + area.size.width - px(width + 8.);
-        origin.x = origin.x.min(right).max(area.origin.x + px(8.));
-    }
-    let dark = Palette::for_window(owner).dark;
-    // opened from a window that shows glass (or from a popup that does): on real glass, not Windows' acrylic
-    let liquid = !explorer_style && crate::glass::liquid(crate::look::window::hwnd_of(owner));
-    // Settings › Appearance › the popup menus' material, when it is not Automatic: this flyout follows it as the menus do (issue
-    // 380); an opaque one is drawn as the Explorer look's card
-    let material = cx.global::<crate::settings::Settings>().menu_material;
-    let chosen = material.for_panel(crate::glass::liquid(crate::look::window::hwnd_of(owner)), explorer_style, crate::settings::materials_available());
-    let (liquid, explorer_style, backdrop) = match chosen {
-        Some((liquid, bg, opaque)) => (liquid, opaque, bg),
-        None => (liquid, explorer_style, if explorer_style { WindowBackgroundAppearance::Opaque } else { crate::theme::popup_material(liquid) }),
-    };
-    let opts = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size(px(width), px(80.))))),
-        display_id: crate::theme::popup_display(owner, cx),
-        titlebar: None,
-        focus: true,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        window_background: backdrop,
-        ..Default::default()
-    };
-    // the app window keeps its active look (Mica, caption) while the flyout has focus
-    gpui_windows::KEEP_ACTIVE_LOOK.store(true, std::sync::atomic::Ordering::Relaxed);
-    let r = cx.open_window(opts, move |w, cx| {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        if let Ok(h) = w.window_handle() {
-            if let RawWindowHandle::Win32(h) = h.as_raw() {
-                rf_win::window::set_dark_mode(h.hwnd.get(), dark);
-                crate::glass::keep_out_of_capture(h.hwnd.get());
-            }
-        }
-        cx.new(|cx| FlyoutView::new(key, width, body, liquid.then_some(dark), explorer_style, w, cx))
+    let view = cx.new(|cx| FlyoutView {
+        key,
+        pos,
+        width,
+        body,
+        focus: cx.focus_handle(),
     });
-    match r {
-        Ok(w) => {
-            let h = host(cx);
-            h.window = Some(w.into());
-            h.key = key;
-        }
-        Err(e) => {
-            gpui_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
-            log::warn!("flyout: {e:#}")
-        }
-    }
+    let focus = view.read(cx).focus.clone();
+    let h = host(cx);
+    h.owner = Some(owner.window_handle());
+    h.view = Some(view);
+    h.key = key;
+    owner.focus(&focus, cx);
+    owner.refresh();
 }
 
-struct FlyoutView {
+pub struct FlyoutView {
     key: &'static str,
+    pos: Point<Pixels>,
     width: f32,
     body: Body,
-    explorer_style: bool,
     focus: FocusHandle,
-    /// The glass behind the flyout, in the liquid look.
-    glass: Option<PopupGlass>,
-    _watch: Option<Task<()>>,
-    _subs: Vec<Subscription>,
-}
-
-impl FlyoutView {
-    /// `liquid`: `Some(dark)` to sit on glass, `None` for the Acrylic flyout.
-    fn new(
-        key: &'static str,
-        width: f32,
-        body: Body,
-        liquid: Option<bool>,
-        explorer_style: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let subs = vec![cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-            if window.is_window_active() {
-                return;
-            }
-            let key = this.key;
-            cx.defer(move |cx| {
-                let h = host(cx);
-                if h.key == key && h.window.is_some() {
-                    h.closed = Some((key, Instant::now()));
-                    close(cx);
-                }
-            });
-        })];
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        let glass = liquid.map(|dark| PopupGlass::start(crate::look::window::hwnd_of(window), dark));
-        let watch = glass.is_some().then(|| glass_watch::watch(cx, |this: &mut Self| this.glass.as_mut()));
-        Self { key, width, body, explorer_style, focus, glass, _watch: watch, _subs: subs }
-    }
 }
 
 impl Render for FlyoutView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
         let content = (self.body)(&p, window, cx);
-        let vh = window.viewport_size().height;
-        let width = self.width;
-        // over glass a wash, or the plain fill until the glass runs (never a see-through panel with nothing behind it)
-        let fill = self.glass.as_ref().map(|g| glass_watch::panel_fill(p.dark, g.fallback())).or_else(|| crate::theme::popup_fill(&p));
-        v_flex()
-            .size_full()
-            .when(self.explorer_style, |d| d.rounded(crate::theme::RADIUS).bg(p.card_bg).border_1().border_color(p.border).shadow_lg())
-            .when(!self.explorer_style, |d| d.when_some(fill, |d, f| d.bg(f)))
-            .track_focus(&self.focus)
+        let vp = window.viewport_size();
+        let vw = f32::from(vp.width);
+        let vh = f32::from(vp.height);
+        let x = f32::from(self.pos.x).min((vw - self.width - 8.).max(8.)).max(8.);
+        let y = f32::from(self.pos.y).min((vh - 120.).max(8.)).max(8.);
+        let key = self.key;
+
+        let card = v_flex()
+            .id("flyout-card")
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(self.width))
+            .max_h(px((vh - y - 12.).max(160.)))
+            .rounded(crate::theme::RADIUS)
+            .bg(p.card_bg)
+            .border_1()
+            .border_color(p.border)
+            .shadow_lg()
             .text_color(p.text)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(content);
+
+        div()
+            .id("flyout-layer")
+            .absolute()
+            .inset_0()
+            .track_focus(&self.focus)
             .on_key_down(|ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" {
                     close(cx);
                 }
             })
-            .child(
-                div().relative().w_full().child(content).child(
-                    // the window follows the content's height
-                    canvas(
-                        move |b, window, _| {
-                            let h = b.size.height.ceil();
-                            if (f32::from(h) - f32::from(vh)).abs() > 1. {
-                                window.on_next_frame(move |w, _| w.resize(size(px(width), h)));
-                            }
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .inset_0(),
-                ),
-            )
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                host(cx).closed = Some((key, Instant::now()));
+                close(cx);
+            })
+            .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                host(cx).closed = Some((key, Instant::now()));
+                close(cx);
+            })
+            .child(card)
     }
 }

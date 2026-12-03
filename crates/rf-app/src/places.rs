@@ -70,17 +70,16 @@ mod pin_label_tests {
 }
 
 pub fn drive_name(d: &Drive) -> String {
-    if d.label.is_empty() {
-        let kind = match d.kind {
-            DriveKind::Removable => crate::t!("USB Sürücü"),
-            DriveKind::Network => crate::t!("Ağ Sürücüsü"),
-            DriveKind::Optical => crate::t!("DVD Sürücü"),
-            _ => crate::t!("Yerel Disk"),
-        };
-        format!("{kind} ({}:)", d.letter)
-    } else {
-        d.display_name()
+    if !d.label.is_empty() {
+        return d.display_name();
     }
+    let kind = match d.kind {
+        DriveKind::Removable => crate::t!("USB Sürücü"),
+        DriveKind::Network => crate::t!("Ağ Sürücüsü"),
+        DriveKind::Optical => crate::t!("DVD Sürücü"),
+        _ => crate::t!("Yerel Disk"),
+    };
+    format!("{kind} ({})", d.root.display())
 }
 
 /// Freedesktop icon names for a drive, tried in order. Drives are locations, not folders.
@@ -369,19 +368,6 @@ fn load_cloud_and_wsl() -> Vec<Pinned> {
     for r in rf_win::syncroots::pinned_folders() {
         add(r.name, r.path, L::Cloud);
     }
-    // WSL distributions registered for this user
-    if let Ok(lxss) = windows_registry::CURRENT_USER.open(r"Software\Microsoft\Windows\CurrentVersion\Lxss") {
-        if let Ok(keys) = lxss.keys() {
-            for k in keys {
-                if let Ok(d) = lxss.open(&k) {
-                    if let Ok(name) = d.get_string("DistributionName") {
-                        let path = PathBuf::from(format!(r"\\wsl.localhost\{name}"));
-                        out.push(Pinned { title: format!("WSL: {name}"), path, icon: L::SquareTerminal });
-                    }
-                }
-            }
-        }
-    }
     out
 }
 
@@ -598,15 +584,23 @@ impl Places {
         self.extras_loaded = false;
         let work = cx.background_spawn(async move {
             let known = rf_win::known_folders();
+            let title_of = |k: KnownFolder, path: &std::path::Path| -> String {
+                if k == KnownFolder::Profile {
+                    let name = rf_core::history::display_name(path);
+                    if !name.is_empty() && name != "/" { name } else { k.title().to_string() }
+                } else {
+                    k.title().to_string()
+                }
+            };
             let pinned = match user_pins {
                 None => known
                     .into_iter()
-                    .map(|(k, path)| Pinned { title: k.title().to_string(), path, icon: known_icon(k) })
+                    .map(|(k, path)| Pinned { title: title_of(k, &path), path, icon: known_icon(k) })
                     .collect::<Vec<_>>(),
                 Some(paths) => paths
                     .into_iter()
                     .map(|path| match known.iter().find(|(_, p)| *p == path) {
-                        Some((k, _)) => Pinned { title: k.title().to_string(), path, icon: known_icon(*k) },
+                        Some((k, _)) => Pinned { title: title_of(*k, &path), path, icon: known_icon(*k) },
                         None => Pinned {
                             title: rf_core::history::display_name(&path),
                             path,

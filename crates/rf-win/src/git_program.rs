@@ -11,13 +11,10 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{self, Read};
-use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
-
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// What runs when no program is chosen: looked for on the PATH.
 const AUTOMATIC: &str = "git";
@@ -106,11 +103,8 @@ fn version_in(text: &str) -> Option<String> {
     text.lines().find_map(|l| l.trim().strip_prefix("git version ")?.split_whitespace().next().map(str::to_string))
 }
 
-/// Git for Windows' own program, by its version resource. (Not by the version it answers with: wslgit can pass that question on to
-/// a Windows Git and still give other commands to a shell.)
-fn is_native(program: &str) -> bool {
-    let path = Path::new(program);
-    path.is_absolute() && crate::pe::info(path).and_then(|i| i.company).is_some_and(|c| c == "The Git Development Community")
+fn is_native(_program: &str) -> bool {
+    true
 }
 
 /// Runs `program --version`: the version, and whether it had to be stopped.
@@ -121,7 +115,6 @@ fn ask(program: &str) -> (Option<String>, bool) {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
         .spawn();
     let mut child = match spawned {
         Ok(child) => child,

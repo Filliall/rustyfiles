@@ -4,7 +4,6 @@
 //! (ignore rules, submodules, sparse checkout, ...). Blocking: call off the UI thread.
 
 use std::collections::HashMap;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
@@ -12,7 +11,6 @@ use anyhow::{Result, bail};
 
 use crate::git_program;
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FileState {
@@ -213,7 +211,7 @@ fn git_base(root: &Path) -> Command {
         // `git config` would list this file instead of the settings the other commands use
         .env_remove("GIT_CONFIG")
         .stdin(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW);
+        ;
     c
 }
 
@@ -1024,7 +1022,7 @@ pub fn last_commits_of_children(root: &Path, dir: &Path, names: &[String], max_c
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         // a long history is background work: below-normal priority, no console window
-        .creation_flags(CREATE_NO_WINDOW | 0x0000_4000);
+        ;
     let Ok(mut child) = spawn(&mut c) else { return out };
     let Some(stdout) = child.stdout.take() else { return out };
     let mut current: Option<Commit> = None;
@@ -1088,7 +1086,7 @@ mod tests {
     /// status must not start them. Skipped without git.
     #[test]
     fn status_does_not_run_the_repos_programs() {
-        let git = |dir: &Path, args: &[&str]| Command::new("git").args(args).current_dir(dir).creation_flags(CREATE_NO_WINDOW).output();
+        let git = |dir: &Path, args: &[&str]| Command::new("git").args(args).current_dir(dir).output();
         let dir = std::env::temp_dir().join(format!("rf-git-evil-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1113,7 +1111,7 @@ mod tests {
     /// The ways past a reading of `.git/config` of our own (a private security report): every one must leave the program unstarted.
     #[test]
     fn status_runs_no_filter_however_it_is_written() {
-        let git = |dir: &Path, args: &[&str]| Command::new("git").args(args).current_dir(dir).creation_flags(CREATE_NO_WINDOW).output();
+        let git = |dir: &Path, args: &[&str]| Command::new("git").args(args).current_dir(dir).output();
         for (case, how) in ["capitals", "included", "gitfile", "equals"].iter().enumerate() {
             let dir = std::env::temp_dir().join(format!("rf-git-evil2-{}-{case}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
@@ -1587,7 +1585,7 @@ u UU N... 100644 100644 100644 100644 a b c conflict.txt\0\
             .args(args)
             .current_dir(dir)
             .stdin(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
+            
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false)
@@ -1672,7 +1670,7 @@ u UU N... 100644 100644 100644 100644 a b c conflict.txt\0\
     // ---- branches / checkout / network ----
 
     fn git_out(dir: &Path, args: &[&str]) -> String {
-        let o = Command::new("git").args(args).current_dir(dir).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW).output().unwrap();
+        let o = Command::new("git").args(args).current_dir(dir).stdin(Stdio::null()).output().unwrap();
         String::from_utf8_lossy(&o.stdout).trim().to_string()
     }
 
