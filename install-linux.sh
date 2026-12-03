@@ -106,9 +106,9 @@ install -Dm755 "${OUT_DIR}/orionfiles" "${BIN_DIR}/orionfiles"
 install -Dm755 "${OUT_DIR}/directlook" "${BIN_DIR}/directlook"
 
 echo "Instalando ícones em ${ICON_DIR}..."
-install -Dm644 "${REPO_DIR}/crates/rf-app/assets/rustyfiles.svg" "${ICON_DIR}/scalable/apps/orionfiles.svg"
+install -Dm644 "${REPO_DIR}/crates/rf-app/assets/orionfiles.svg" "${ICON_DIR}/scalable/apps/orionfiles.svg"
 install -Dm644 "${REPO_DIR}/crates/rf-app/assets/directlook.svg" "${ICON_DIR}/scalable/apps/directlook.svg"
-install -Dm644 "${REPO_DIR}/crates/rf-app/assets/rustyfiles.png" "${ICON_DIR}/256x256/apps/orionfiles.png"
+install -Dm644 "${REPO_DIR}/crates/rf-app/assets/orionfiles.png" "${ICON_DIR}/256x256/apps/orionfiles.png"
 
 echo "Instalando entrada .desktop em ${APP_DIR}..."
 mkdir -p "${APP_DIR}"
@@ -119,6 +119,7 @@ chmod 644 "${APP_DIR}/orionfiles.desktop"
 
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${APP_DIR}" || true
 command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "${ICON_DIR}" >/dev/null 2>&1 || true
+command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 >/dev/null 2>&1 || true
 
 if [[ "$SET_DEFAULT" -eq 1 ]]; then
     echo "Definindo OrionFiles como gerenciador de arquivos padrão (inode/directory)..."

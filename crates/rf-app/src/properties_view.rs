@@ -108,6 +108,7 @@ fn open_on_display(paths: Vec<PathBuf>, images: Entity<ImageCache>, locked: bool
     let wanted = cx.global::<crate::settings::Settings>().props_size.unwrap_or(DEFAULT_SIZE);
     let [w, h] = fit_size(wanted, screen.map(|s| [f32::from(s.width), f32::from(s.height)]));
     let options = WindowOptions {
+        app_id: Some("orionfiles".to_string()),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(display, size(px(w), px(h)), cx))),
         display_id: display,
         window_min_size: Some(size(px(420.), px(460.))),

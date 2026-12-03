@@ -10,6 +10,33 @@ use gpui_kit::RenderImage;
 /// The wordmark's SVG: ink `#f2f0ec` for "rusty", ember for "files" and the logo's own colours.
 pub const WORDMARK: &str = include_str!("../assets/rustyfiles-wordmark.svg");
 
+/// OrionFiles application icon SVG (cosmic indigo folder with Orion's Belt).
+pub const ORION_ICON: &str = include_str!("../assets/orionfiles.svg");
+
+/// Renders the OrionFiles application icon as a GPUI `RenderImage` (BGRA, straight alpha).
+pub fn orion_icon_image(size_px: u32) -> Option<Arc<RenderImage>> {
+    use resvg::{tiny_skia, usvg};
+    let tree = usvg::Tree::from_data(ORION_ICON.as_bytes(), &usvg::Options::default()).ok()?;
+    let sz = tree.size();
+    let px = size_px.max(1);
+    let sx = px as f32 / sz.width().max(1.0);
+    let sy = px as f32 / sz.height().max(1.0);
+    let mut pix = tiny_skia::Pixmap::new(px, px)?;
+    resvg::render(&tree, tiny_skia::Transform::from_scale(sx, sy), &mut pix.as_mut());
+    let mut data = pix.take();
+    for p in data.chunks_exact_mut(4) {
+        let a = p[3] as u32;
+        if a > 0 && a < 255 {
+            for c in &mut p[..3] {
+                *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+        p.swap(0, 2);
+    }
+    let buf = image::RgbaImage::from_raw(px, px, data)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
+}
+
 /// The ink the wordmark is made with (for a dark background).
 pub const WORDMARK_INK: &str = "#f2f0ec";
 

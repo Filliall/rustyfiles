@@ -293,10 +293,24 @@ pub mod update_splash {
 
 pub mod installer {
     use gpui_kit::*;
-    pub const APP_ID: &str = "com.rustyfiles.linux";
+    pub const APP_ID: &str = "orionfiles";
     pub const REPO: &str = "https://github.com/Filliall/rustyfiles";
     pub const DONATE: &str = "https://www.buymeacoffee.com/ozerguzel";
-    pub const IMPORTANT_MARK: &str = "<!-- rustyfiles: important -->";
+    pub const IMPORTANT_MARK: &str = "<!-- orionfiles: important -->";
+
+    fn linux_os_label() -> String {
+        if let Ok(text) = std::fs::read_to_string("/etc/os-release") {
+            for line in text.lines() {
+                if let Some(val) = line.strip_prefix("PRETTY_NAME=") {
+                    let clean = val.trim().trim_matches('"').trim_matches('\'');
+                    if !clean.is_empty() {
+                        return clean.to_string();
+                    }
+                }
+            }
+        }
+        "Linux".to_string()
+    }
 
     #[derive(Debug, Clone, PartialEq, Eq, Default)]
     pub enum State {
@@ -313,7 +327,7 @@ pub mod installer {
 
     pub fn startup() {}
     pub fn version() -> String { env!("CARGO_PKG_VERSION").to_string() }
-    pub fn version_full() -> String { format!("{}-linux", env!("CARGO_PKG_VERSION")) }
+    pub fn version_full() -> String { format!("{} ({})", env!("CARGO_PKG_VERSION"), linux_os_label()) }
     pub fn state() -> State { State::NotInstalled }
     pub fn set_beta_updates(_on: bool) {}
     pub fn is_beta(_version: &str) -> bool { false }

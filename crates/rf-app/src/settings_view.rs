@@ -4608,30 +4608,34 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         #[cfg(windows)]
         about_wordmark(p),
         #[cfg(not(windows))]
-        h_flex()
-            .w_full()
-            .py_2()
-            .gap_3()
-            .items_center()
-            .child(
-                div()
-                    .size(px(40.))
-                    .rounded(theme::RADIUS)
-                    .bg(p.accent.opacity(0.16))
-                    .border_1()
-                    .border_color(p.accent.opacity(0.32))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Icon::new(L::FolderOpen).size(px(22.)).text_color(p.accent)),
-            )
-            .child(
-                v_flex()
-                    .gap_0p5()
-                    .child(div().text_xl().font_weight(FontWeight::BOLD).text_color(p.text).child("OrionFiles"))
-                    .child(div().text_xs().text_color(p.text_secondary).child("Native Linux file manager (Wayland / X11 + Vulkan) · MIT License")),
-            )
-            .into_any_element(),
+        {
+            static ORION_BADGE: std::sync::OnceLock<Option<std::sync::Arc<RenderImage>>> = std::sync::OnceLock::new();
+            let badge = ORION_BADGE.get_or_init(|| crate::brand::orion_icon_image(96)).clone();
+            h_flex()
+                .w_full()
+                .py_2()
+                .gap_3()
+                .items_center()
+                .child(match badge {
+                    Some(im) => img(im).size(px(48.)).flex_shrink_0().into_any_element(),
+                    None => div()
+                        .size(px(48.))
+                        .rounded(theme::RADIUS)
+                        .bg(p.accent.opacity(0.16))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(L::FolderOpen).size(px(24.)).text_color(p.accent))
+                        .into_any_element(),
+                })
+                .child(
+                    v_flex()
+                        .gap_0p5()
+                        .child(div().text_xl().font_weight(FontWeight::BOLD).text_color(p.text).child("OrionFiles"))
+                        .child(div().text_xs().text_color(p.text_secondary).child("Native Linux file manager (Wayland / X11 + Vulkan) · MIT License")),
+                )
+                .into_any_element()
+        },
         card(
             p,
             L::FolderOpen,

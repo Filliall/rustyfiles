@@ -1,0 +1,74 @@
+<!-- OrionFiles icon: cosmic indigo folder with Orion's Belt constellation (MIT License) -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="folder-back" x1="0" y1="96" x2="0" y2="860" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="55%" stop-color="#1d4ed8"/>
+      <stop offset="100%" stop-color="#172554"/>
+    </linearGradient>
+    <linearGradient id="folder-front" x1="120" y1="224" x2="880" y2="928" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e2952"/>
+      <stop offset="55%" stop-color="#0f1733"/>
+      <stop offset="100%" stop-color="#070b18"/>
+    </linearGradient>
+    <radialGradient id="nebula-glow" cx="512" cy="560" r="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.38"/>
+      <stop offset="55%" stop-color="#6366f1" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0f172a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="folder-rim" x1="0" y1="224" x2="0" y2="520" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#bae6fd" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.04"/>
+    </linearGradient>
+    <linearGradient id="belt-line" x1="320" y1="650" x2="704" y2="470" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.2"/>
+      <stop offset="50%" stop-color="#e0f2fe" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.2"/>
+    </linearGradient>
+    <radialGradient id="star-halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#e0f2fe" stop-opacity="0.75"/>
+      <stop offset="45%" stop-color="#38bdf8" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="star-fill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="65%" stop-color="#bae6fd"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <clipPath id="front-clip">
+      <rect x="64" y="224" width="896" height="696" rx="112" ry="112"/>
+    </clipPath>
+  </defs>
+
+  <!-- Folder back & tab -->
+  <path d="M176 96h168c34 0 66 14 90 38l26 26c24 24 56 38 90 38h298c62 0 112 50 112 112v498c0 62-50 112-112 112H176c-62 0-112-50-112-112V208c0-62 50-112 112-112z" fill="url(#folder-back)"/>
+
+  <!-- Folder front body -->
+  <rect x="64" y="224" width="896" height="696" rx="112" ry="112" fill="url(#folder-front)"/>
+  <rect x="64" y="224" width="896" height="696" rx="112" ry="112" fill="url(#nebula-glow)" clip-path="url(#front-clip)"/>
+  <rect x="67" y="227" width="890" height="690" rx="109" ry="109" fill="none" stroke="url(#folder-rim)" stroke-width="6"/>
+
+  <!-- Subtle constellation guide lines -->
+  <g stroke="url(#belt-line)" stroke-linecap="round" fill="none">
+    <line x1="344" y1="644" x2="680" y2="480" stroke-width="10"/>
+    <line x1="278" y1="398" x2="344" y2="644" stroke-width="5" stroke-opacity="0.35"/>
+    <line x1="680" y1="480" x2="746" y2="726" stroke-width="5" stroke-opacity="0.35"/>
+  </g>
+
+  <!-- Subtle companion stars (Betelgeuse & Rigel accents) -->
+  <circle cx="278" cy="398" r="34" fill="#fde68a" fill-opacity="0.18"/>
+  <circle cx="278" cy="398" r="14" fill="#fef3c7"/>
+  <circle cx="746" cy="726" r="36" fill="#7dd3fc" fill-opacity="0.22"/>
+  <circle cx="746" cy="726" r="15" fill="#e0f2fe"/>
+
+  <!-- Orion's Belt: Alnitak (left-bottom), Alnilam (center), Mintaka (right-top) -->
+  <!-- Halos -->
+  <circle cx="344" cy="644" r="96" fill="url(#star-halo)"/>
+  <circle cx="512" cy="562" r="128" fill="url(#star-halo)"/>
+  <circle cx="680" cy="480" r="96" fill="url(#star-halo)"/>
+
+  <!-- 4-point luminous stars -->
+  <path d="M344 574 L359 629 L414 644 L359 659 L344 714 L329 659 L274 644 L329 629 Z" fill="url(#star-fill)"/>
+  <path d="M512 468 L532 542 L606 562 L532 582 L512 656 L492 582 L418 562 L492 542 Z" fill="url(#star-fill)"/>
+  <path d="M680 410 L695 465 L750 480 L695 495 L680 550 L665 495 L610 480 L665 465 Z" fill="url(#star-fill)"/>
+</svg>

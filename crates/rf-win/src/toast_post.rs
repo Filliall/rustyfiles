@@ -21,7 +21,7 @@ pub struct Toast<'a> {
 pub fn show(_app_id: &str, toast: &Toast<'_>, _on_activate: impl Fn(String) + Send + Sync + 'static) -> anyhow::Result<()> {
     let body = toast.lines.join("\n");
     let _ = Command::new("notify-send")
-        .args(["--app-name=RustyFiles", toast.title, &body])
+        .args(["--app-name=OrionFiles", "--icon=orionfiles", toast.title, &body])
         .spawn();
     Ok(())
 }

@@ -144,6 +144,7 @@ impl LookManager {
             })
             .map(|d| d.id());
         let options = WindowOptions {
+            app_id: Some("orionfiles".to_string()),
             display_id,
             window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(r.x), px(r.y)), size: gpui_kit::size(px(r.w), px(r.h)) })),
             window_min_size: Some(gpui_kit::size(px(320.), px(180.))),

@@ -443,6 +443,10 @@ pub fn main() {
     if std::env::args().nth(1).as_deref() == Some("--state") {
         std::process::exit(state_api::cli_main());
     }
+    if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
+        println!("OrionFiles {}", installer::version_full());
+        return;
+    }
     // `--shell-probe`: what the shell host finds, windowless and read-only, before anything else is done (see shell::probe)
     if std::env::args().nth(1).as_deref() == Some(shell::probe::ARG) {
         std::process::exit(shell::probe::run());
@@ -771,6 +775,7 @@ pub fn main() {
         rf_win::shell::mark_ui_thread();
         start_mark("app running");
         gpui_kit::init(cx);
+        cx.set_app_identity("orionfiles", "OrionFiles");
         ui_stall::start(cx);
         // (always on and cheap: a line in the log when the window stops answering for a second or more, issue 748)
         rf_win::ui_watch::start(if dock { "dock" } else { "file manager" });

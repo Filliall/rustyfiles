@@ -44,7 +44,7 @@ jobs:
           cp target/fast/orionfiles target/fast/directlook dist/orionfiles-linux-x86_64/
           cp install-linux.sh LICENSE LINUX_PORT.md dist/orionfiles-linux-x86_64/
           cp assets/linux/orionfiles.desktop dist/orionfiles-linux-x86_64/assets/linux/
-          cp crates/rf-app/assets/rustyfiles.svg crates/rf-app/assets/directlook.svg crates/rf-app/assets/rustyfiles.png dist/orionfiles-linux-x86_64/crates/rf-app/assets/
+          cp crates/rf-app/assets/orionfiles.svg crates/rf-app/assets/directlook.svg crates/rf-app/assets/orionfiles.png dist/orionfiles-linux-x86_64/crates/rf-app/assets/
           tar -czf orionfiles-linux-x86_64.tar.gz -C dist orionfiles-linux-x86_64
 
       - uses: actions/upload-artifact@v4
