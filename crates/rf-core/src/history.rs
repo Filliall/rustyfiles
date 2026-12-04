@@ -487,6 +487,21 @@ pub fn clean_path(p: &Path) -> PathBuf {
 mod clean_tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn clean_paths() {
+        let c = |s: &str| clean_path(Path::new(s)).to_string_lossy().into_owned();
+        assert_eq!(c("/home/orion/./y/../z/"), "/home/orion/z");
+        assert_eq!(c("///a//b/"), "/a/b");
+        assert_eq!(c("/"), "/");
+        assert_eq!(c("/../.."), "/");
+        assert_eq!(c("ftp://host/a/b"), "ftp://host/a/b");
+        assert_eq!(c("shell:Downloads"), "shell:Downloads");
+        assert_eq!(c("/home/orion/Fotoğraflar/Tatil"), "/home/orion/Fotoğraflar/Tatil");
+        assert_eq!(c("klasör/alt"), "klasör/alt");
+    }
+
+    #[cfg(windows)]
     #[test]
     fn clean_paths() {
         let c = |s: &str| clean_path(Path::new(s)).to_string_lossy().replace('\\', "|");
@@ -498,7 +513,6 @@ mod clean_tests {
         assert_eq!(c("//server/share/a/b/"), "||server|share|a|b");
         assert_eq!(c("||server|share".replace('|', "\\").as_str()), "||server|share");
         assert_eq!(c("||server".replace('|', "\\").as_str()), "||server");
-        // a share named like a part of the server: a WSL distro called "wsl", a share "a" on "nas"
         assert_eq!(c("||wsl.localhost|wsl".replace('|', "\\").as_str()), "||wsl.localhost|wsl");
         assert_eq!(c("||wsl.localhost|wsl|home|dev".replace('|', "\\").as_str()), "||wsl.localhost|wsl|home|dev");
         assert_eq!(c("||wsl$|wsl|home".replace('|', "\\").as_str()), "||wsl$|wsl|home");

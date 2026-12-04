@@ -109,6 +109,12 @@ echo "Instalando ícones em ${ICON_DIR}..."
 install -Dm644 "${REPO_DIR}/crates/rf-app/assets/orionfiles.svg" "${ICON_DIR}/scalable/apps/orionfiles.svg"
 install -Dm644 "${REPO_DIR}/crates/rf-app/assets/directlook.svg" "${ICON_DIR}/scalable/apps/directlook.svg"
 install -Dm644 "${REPO_DIR}/crates/rf-app/assets/orionfiles.png" "${ICON_DIR}/256x256/apps/orionfiles.png"
+if command -v rsvg-convert >/dev/null 2>&1; then
+    for sz in 48 64 128; do
+        mkdir -p "${ICON_DIR}/${sz}x${sz}/apps"
+        rsvg-convert -w "${sz}" -h "${sz}" "${REPO_DIR}/crates/rf-app/assets/orionfiles.svg" -o "${ICON_DIR}/${sz}x${sz}/apps/orionfiles.png"
+    done
+fi
 
 echo "Instalando entrada .desktop em ${APP_DIR}..."
 mkdir -p "${APP_DIR}"
@@ -117,9 +123,11 @@ sed "s|^Exec=orionfiles|Exec=${BIN_DIR}/orionfiles|g" \
     > "${APP_DIR}/orionfiles.desktop"
 chmod 644 "${APP_DIR}/orionfiles.desktop"
 
+# Clear stale KDE icon cache so desktop menus/taskbars pick up the new icon immediately
+rm -f "${HOME}/.cache/icon-cache.kcache" 2>/dev/null || true
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${APP_DIR}" || true
 command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "${ICON_DIR}" >/dev/null 2>&1 || true
-command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 >/dev/null 2>&1 || true
+command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
 
 if [[ "$SET_DEFAULT" -eq 1 ]]; then
     echo "Definindo OrionFiles como gerenciador de arquivos padrão (inode/directory)..."

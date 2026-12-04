@@ -1,13 +1,18 @@
-name: Linux Build
+name: OrionFiles Linux CI
 
 on:
   push:
-    branches: [orionfiles, linux, main]
+    branches: [orionfiles, main, linux]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-linux:
+    name: Build & Test (Linux x86_64)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,20 +40,38 @@ jobs:
       - name: Check workspace
         run: cargo check --workspace
 
+      - name: Run core and archive tests
+        run: cargo test -p rf-core -p rf-archive
+
       - name: Build optimized Linux binaries (fast profile)
         run: cargo build --profile fast -p rf-app --bins
+
+      - name: Verify --version
+        run: ./target/fast/orionfiles --version
 
       - name: Package Linux tarball
         run: |
           mkdir -p dist/orionfiles-linux-x86_64/assets/linux dist/orionfiles-linux-x86_64/crates/rf-app/assets
           cp target/fast/orionfiles target/fast/directlook dist/orionfiles-linux-x86_64/
-          cp install-linux.sh LICENSE LINUX_PORT.md dist/orionfiles-linux-x86_64/
+          cp install-linux.sh LICENSE LINUX_PORT.md README.md dist/orionfiles-linux-x86_64/
           cp assets/linux/orionfiles.desktop dist/orionfiles-linux-x86_64/assets/linux/
           cp crates/rf-app/assets/orionfiles.svg crates/rf-app/assets/directlook.svg crates/rf-app/assets/orionfiles.png dist/orionfiles-linux-x86_64/crates/rf-app/assets/
           tar -czf orionfiles-linux-x86_64.tar.gz -C dist orionfiles-linux-x86_64
+          sha256sum orionfiles-linux-x86_64.tar.gz > orionfiles-linux-x86_64.tar.gz.sha256
 
       - uses: actions/upload-artifact@v4
         with:
           name: orionfiles-linux-x86_64
-          path: orionfiles-linux-x86_64.tar.gz
+          path: |
+            orionfiles-linux-x86_64.tar.gz
+            orionfiles-linux-x86_64.tar.gz.sha256
           if-no-files-found: error
+
+      - name: Publish GitHub Release (on v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            orionfiles-linux-x86_64.tar.gz
+            orionfiles-linux-x86_64.tar.gz.sha256
+          generate_release_notes: true
