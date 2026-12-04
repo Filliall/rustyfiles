@@ -588,6 +588,49 @@ impl FolderView {
                 let _ = w;
             }));
         }
+        if !items.is_empty() && !in_archive {
+            let service_actions = rf_win::servicemenus::for_paths(items);
+            if !service_actions.is_empty() {
+                let mut grouped: Vec<(String, Vec<Item>)> = Vec::new();
+                for sa in service_actions {
+                    let menu_ic = sa
+                        .icon
+                        .as_deref()
+                        .and_then(crate::image_cache::to_render_image)
+                        .map(MenuIcon::Image)
+                        .unwrap_or_else(|| {
+                            if sa.icon_name.contains("terminal") || sa.icon_name.contains("konsole") {
+                                icon(L::Terminal)
+                            } else {
+                                icon(L::Package)
+                            }
+                        });
+                    let exec = sa.exec;
+                    let sel = items.to_vec();
+                    let row = Item::action(sa.name, menu_ic, move |_, _| {
+                        let exec = exec.clone();
+                        let sel = sel.clone();
+                        std::thread::spawn(move || {
+                            if let Err(e) = rf_win::servicemenus::run_action(&exec, &sel) {
+                                log::warn!("service menu action: {e:#}");
+                            }
+                        });
+                    });
+                    if let Some(sub) = sa.submenu {
+                        if let Some((_, list)) = grouped.iter_mut().find(|(name, _)| *name == sub) {
+                            list.push(row);
+                        } else {
+                            grouped.push((sub, vec![row]));
+                        }
+                    } else {
+                        v.push(row);
+                    }
+                }
+                for (sub_label, sub_items) in grouped {
+                    v.push(Item::sub(sub_label, icon(L::Package), sub_items));
+                }
+            }
+        }
         raise(&mut v, type_from, &mut type_at);
         v.push(Item::Separator);
 

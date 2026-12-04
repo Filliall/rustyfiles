@@ -42,6 +42,7 @@ pub mod rotate;
 pub mod runcmd;
 pub mod runfind;
 pub mod search;
+pub mod servicemenus;
 pub mod shell;
 pub mod single_instance;
 pub mod sta;
