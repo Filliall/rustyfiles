@@ -55,6 +55,10 @@ pub struct LookWindow {
     pub(crate) overlay_titlebar: bool,
     /// The bar over the content is on the screen (only for `overlay_titlebar`; the other bar is always there).
     chrome_shown: bool,
+    /// Pointer is currently in the top strip (tracked from GPUI mouse events for Linux/Wayland where `hwnd == 0`).
+    pointer_in_strip: bool,
+    /// Pointer is currently hovering the rendered overlay titlebar (cleared automatically on pointer leave).
+    bar_hovered: bool,
     more_open: bool,
     pub(crate) busy: bool,
     /// Gövdeden sürükleme dosyayı dışarı sürükler (kendi sürüklemesi olmayan içerikte).
@@ -227,6 +231,8 @@ impl LookWindow {
             topmost,
             overlay_titlebar: false,
             chrome_shown: false,
+            pointer_in_strip: false,
+            bar_hovered: false,
             more_open: false,
             busy: false,
             drag_by_body: true,
@@ -386,7 +392,9 @@ impl LookWindow {
     /// The pointer moved over the content. The bar that lies over a picture or a video comes when the pointer enters the window's top
     /// strip, where the bar is; it used to come with every movement anywhere in the window and stay for a second and a half.
     fn pointer_moved(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.overlay_titlebar || self.chrome_shown || at.y < px(0.) || at.y >= theme::TITLEBAR_H {
+        let in_strip = at.y >= px(0.) && at.y < theme::TITLEBAR_H;
+        self.pointer_in_strip = in_strip;
+        if !self.overlay_titlebar || self.chrome_shown || !in_strip {
             return;
         }
         self.chrome_shown = true;
@@ -395,8 +403,8 @@ impl LookWindow {
     }
 
     /// While the bar is shown: looks where the pointer is a few times a second and takes the bar away when it has left the strip.
-    /// The pointer itself is asked, not the toolkit's events: over the bar the window gets no ordinary mouse messages (it is a
-    /// caption to Windows), and a pointer that leaves the window sends none at all.
+    /// On Windows (`hwnd != 0`), queries the OS pointer position because caption hit-testing swallows normal mouse messages;
+    /// on Linux/Wayland (`hwnd == 0`), uses GPUI's own hover and window-local pointer position.
     fn watch_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hwnd = self.hwnd;
         let strip = (f32::from(theme::TITLEBAR_H) * window.scale_factor()).round() as i32;
@@ -404,13 +412,19 @@ impl LookWindow {
             let mut away = BarAway::default();
             loop {
                 cx.background_executor().timer(BAR_WATCH).await;
-                let over = rf_win::look::win::pointer_in_top_strip(hwnd, strip);
-                let go_on = this.update(cx, |v, cx| {
+                let os_over = (hwnd != 0).then(|| rf_win::look::win::pointer_in_top_strip(hwnd, strip));
+                let go_on = this.update_in(cx, |v, window, cx| {
                     if !v.chrome_shown {
                         return false;
                     }
+                    let over = os_over.unwrap_or_else(|| {
+                        let my = window.mouse_position().y;
+                        v.bar_hovered || (v.pointer_in_strip && my >= px(0.) && my < theme::TITLEBAR_H)
+                    });
                     if away.hide_now(over, v.more_open) {
                         v.chrome_shown = false;
+                        v.bar_hovered = false;
+                        v.pointer_in_strip = false;
                         cx.notify();
                         return false;
                     }
@@ -704,7 +718,24 @@ impl Render for LookWindow {
                     // a press on a caption only when nobody stopped it (the toolkit answers the message itself otherwise), and with
                     // the press stopped the window of a picture or a video could not be moved by its bar.
                     // (When the bar comes and goes is `pointer_moved` and `watch_bar`.)
-                    d.child(div().absolute().inset_0().child(content)).when_some(bar, |d, bar| d.child(div().absolute().top_0().left_0().right_0().occlude().child(bar)))
+                    d.child(div().absolute().inset_0().child(content)).when_some(bar, |d, bar| {
+                        d.child(
+                            div()
+                                .id("look-bar-overlay")
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .occlude()
+                                .on_hover(cx.listener(|v, hovered, _, _| {
+                                    v.bar_hovered = *hovered;
+                                    if !*hovered {
+                                        v.pointer_in_strip = false;
+                                    }
+                                }))
+                                .child(bar),
+                        )
+                    })
                 } else {
                     d.child(
                         v_flex()
