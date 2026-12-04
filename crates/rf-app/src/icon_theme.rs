@@ -42,6 +42,26 @@ fn themes_dir() -> Option<PathBuf> {
     crate::settings::app_dir().map(|d| d.join("icon-themes"))
 }
 
+/// All roots searched for Freedesktop icon themes, highest priority first.
+fn theme_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(d) = themes_dir() {
+        roots.push(d);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(data) = dirs::data_local_dir() {
+            roots.push(data.join("icons"));
+        }
+        if let Some(home) = dirs::home_dir() {
+            roots.push(home.join(".icons"));
+        }
+        roots.push(PathBuf::from("/usr/local/share/icons"));
+        roots.push(PathBuf::from("/usr/share/icons"));
+    }
+    roots
+}
+
 /// Parsed packs are few and small; keep them instead of re-reading `index.theme` for every row.
 static THEME_CACHE: OnceLock<Mutex<HashMap<String, Option<(PathBuf, Theme)>>>> = OnceLock::new();
 /// Light/dark variant chosen for each selected pack and app appearance.
@@ -86,16 +106,86 @@ pub fn refresh_packs() {
     if let Some(c) = PACKS_CACHE.get() { *c.lock().unwrap() = None; }
 }
 
-/// Folder names of installed freedesktop packs. A pack is a directory with an `index.theme`.
+/// Folder names of installed freedesktop packs. A pack is a directory with an `index.theme`
+/// containing at least one item-icon directory (excluding cursor-only packs and fallback-only hicolor/locolor).
 pub fn available_packs() -> Vec<String> {
     let cache = PACKS_CACHE.get_or_init(|| Mutex::new(None));
     let mut cache = cache.lock().unwrap();
     if let Some((_, packs)) = cache.as_ref() {
         return packs.clone();
     }
-    let packs = available_packs_in(themes_dir());
+    let mut seen = std::collections::HashSet::new();
+    let mut packs = Vec::new();
+    for root in theme_roots() {
+        for name in available_packs_in(Some(root.clone())) {
+            let low = name.to_ascii_lowercase();
+            if matches!(low.as_str(), "hicolor" | "locolor" | "default") || low.ends_with("_cursors") || low.ends_with("-cursors") {
+                continue;
+            }
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            // Skip cursor-only themes (e.g. KDE_Classic, Oxygen_*) that have no file/folder icon dirs.
+            let dir = root.join(&name);
+            if parse_index(&dir).is_some_and(|t| !t.dirs.is_empty()) {
+                packs.push(name);
+            }
+        }
+    }
+    packs.sort_by_key(|p| p.to_ascii_lowercase());
     *cache = Some((None, packs.clone()));
     packs
+}
+
+/// Detects the active desktop icon theme on Linux (KDE `kdeglobals`, GTK settings, or common installed themes).
+#[cfg(target_os = "linux")]
+pub fn detect_system_pack() -> Option<String> {
+    let valid = |name: &str| -> Option<String> {
+        let name = name.trim().trim_matches('\'').trim_matches('"');
+        if name.is_empty() {
+            return None;
+        }
+        let root = pack_root(name)?;
+        parse_index(&root).filter(|t| !t.dirs.is_empty()).map(|_| name.to_string())
+    };
+    // 1. KDE Plasma: ~/.config/kdeglobals -> [Icons] Theme=...
+    if let Some(cfg) = dirs::config_dir() {
+        if let Ok(text) = std::fs::read_to_string(cfg.join("kdeglobals")) {
+            let mut in_icons = false;
+            for line in text.lines() {
+                let l = line.trim();
+                if l.starts_with('[') {
+                    in_icons = l.eq_ignore_ascii_case("[Icons]");
+                } else if in_icons {
+                    if let Some(val) = l.strip_prefix("Theme=") {
+                        if let Some(found) = valid(val) {
+                            return Some(found);
+                        }
+                    }
+                }
+            }
+        }
+        // 2. GTK 3/4: ~/.config/gtk-3.0/settings.ini -> gtk-icon-theme-name=...
+        for rel in ["gtk-3.0/settings.ini", "gtk-4.0/settings.ini"] {
+            if let Ok(text) = std::fs::read_to_string(cfg.join(rel)) {
+                for line in text.lines() {
+                    let l = line.trim();
+                    if let Some(val) = l.strip_prefix("gtk-icon-theme-name=") {
+                        if let Some(found) = valid(val) {
+                            return Some(found);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 3. Common well-supported Linux icon packs
+    for candidate in ["breeze", "Papirus", "Adwaita", "Tela", "Numix", "elementary", "gnome"] {
+        if let Some(found) = valid(candidate) {
+            return Some(found);
+        }
+    }
+    available_packs().into_iter().next()
 }
 
 fn available_packs_in(root: Option<PathBuf>) -> Vec<String> {
@@ -188,9 +278,14 @@ fn effective_pack(pack: &str) -> String {
     resolved
 }
 
-/// A pack name is a single folder name, never a path: a setting from an old config cannot escape `icon-themes`.
+/// A pack name is a single folder name, never a path: a setting from an old config cannot escape the theme roots.
 fn pack_root(name: &str) -> Option<PathBuf> {
-    pack_root_in(themes_dir(), name)
+    for root in theme_roots() {
+        if let Some(found) = pack_root_in(Some(root), name) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 fn pack_root_in(root: Option<PathBuf>, name: &str) -> Option<PathBuf> {

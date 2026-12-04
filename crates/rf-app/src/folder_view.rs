@@ -1517,7 +1517,10 @@ impl FolderView {
                         cx.listener(move |this, _: &MouseDownEvent, window, cx| this.on_row_right_down(vi, None, window, cx)),
                     )
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.middle_open(vi, ev.modifiers.shift, cx)))
-                    .when_some(self.path_of(ei), |d, path| file_drop_target(d, path, is_dir, &p))
+                    .when_some(self.path_of(ei), |d, path| {
+                        let d = file_drag_source(d, self.drag_paths_for(ei, &path, selected), &p);
+                        file_drop_target(d, path, is_dir, &p)
+                    })
                     // (not while a menu is open: the details stood behind the right-click menu, a Discord report)
                     .when(item_tips, |d| d.tooltip(move |w, cx| {
                             let media: HoverMedia = tip_path.as_ref().and_then(|path| hover_media_cache().lock().get(path).cloned()).map(|m| (*m).clone()).unwrap_or_default();
@@ -4228,7 +4231,10 @@ impl FolderView {
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_row_right_down(vi, Some(ev.position), window, cx)),
             )
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.middle_open(vi, ev.modifiers.shift, cx)))
-            .when_some(self.path_of(ei), |d, path| file_drop_target(d, path, e.is_dir(), &p))
+            .when_some(self.path_of(ei), |d, path| {
+                let d = file_drag_source(d, self.drag_paths_for(ei, &path, selected), &p);
+                file_drop_target(d, path, e.is_dir(), &p)
+            })
             // (not while a menu is open: the details stood behind the right-click menu, a Discord report)
             .when(item_tips, |d| d.tooltip(move |w, cx| {
                     let media: HoverMedia = tip_path.as_ref().and_then(|path| hover_media_cache().lock().get(path).cloned()).map(|m| (*m).clone()).unwrap_or_default();
@@ -6481,7 +6487,10 @@ impl FolderView {
                     MouseButton::Right,
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_row_right_down(vi, Some(ev.position), window, cx)),
                 )
-                .when_some(self.path_of(ei), |d, path| file_drop_target(d, path, e.is_dir(), &p))
+                .when_some(self.path_of(ei), |d, path| {
+                let d = file_drag_source(d, self.drag_paths_for(ei, &path, selected), &p);
+                file_drop_target(d, path, e.is_dir(), &p)
+            })
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.middle_open(vi, ev.modifiers.shift, cx)))
                 .child(
                     h_flex()
@@ -8953,6 +8962,99 @@ impl FolderView {
         let next: HashSet<u32> = self.visible.iter().copied().filter(|i| !self.selected.contains(i)).collect();
         self.selected = next;
         cx.notify();
+    }
+}
+
+impl FolderView {
+    /// Paths to attach to a native GPUI / Wayland drag starting from item `ei`.
+    fn drag_paths_for(&self, ei: u32, path: &std::path::Path, selected: bool) -> Vec<PathBuf> {
+        if self.renaming.as_ref().is_some_and(|(i, _)| *i == ei) {
+            return Vec::new();
+        }
+        if selected && self.selected.len() > 1 {
+            self.selection_paths()
+        } else {
+            vec![path.to_path_buf()]
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct FileDragGhost {
+    label: SharedString,
+    count: usize,
+    bg: Hsla,
+    border: Hsla,
+    text: Hsla,
+    accent: Hsla,
+}
+
+#[cfg(not(windows))]
+impl Render for FileDragGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .px_2p5()
+            .py_1p5()
+            .gap_2()
+            .items_center()
+            .rounded(theme::RADIUS_SM)
+            .bg(self.bg)
+            .border_1()
+            .border_color(self.border)
+            .shadow_md()
+            .text_xs()
+            .text_color(self.text)
+            .child(Icon::new(L::File).size(px(14.)).text_color(self.accent))
+            .child(div().max_w(px(220.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(self.label.clone()))
+            .when(self.count > 1, |d| {
+                d.child(
+                    div()
+                        .px_1p5()
+                        .py(px(1.))
+                        .rounded_full()
+                        .bg(self.accent)
+                        .text_color(gpui_kit::white())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("{}", self.count)),
+                )
+            })
+    }
+}
+
+/// Attaches a native GPUI drag source that promotes to Wayland `wl_data_device` (`text/uri-list`)
+/// when dragged outside the window, and drops cleanly onto folders/sidebar/shelf inside RustyFiles.
+fn file_drag_source(row: Stateful<Div>, paths: Vec<PathBuf>, p: &Palette) -> Stateful<Div> {
+    #[cfg(windows)]
+    {
+        let _ = (paths, p);
+        return row;
+    }
+    #[cfg(not(windows))]
+    {
+        if paths.is_empty() {
+            return row;
+        }
+        let label: SharedString = paths
+            .first()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+            .into();
+        let count = paths.len();
+        let (bg, border, text, accent) = (p.tile_bg, p.border, p.text, p.accent);
+        let payload = ExternalPaths(smallvec::SmallVec::from_vec(paths));
+        row.on_drag(payload, move |_, _, _, cx| {
+            cx.new(|_| FileDragGhost { label: label.clone(), count, bg, border, text, accent })
+        })
+        .external_drag_payload(|paths: &ExternalPaths, _, _| {
+            let entries: Vec<(PathBuf, bool)> = paths
+                .paths()
+                .iter()
+                .filter(|p| p.exists())
+                .map(|p| (p.clone(), p.is_dir()))
+                .collect();
+            (!entries.is_empty()).then(|| gpui_kit::ExternalDragPayload::Files(gpui_kit::FileDragPaths::new(entries)))
+        })
     }
 }
 

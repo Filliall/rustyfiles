@@ -14,6 +14,24 @@ Este branch (`linux`) foca na execução **100% nativa de RustyFiles no Linux**,
 - **Fundo sólido/opaco por padrão** quando materiais DWM/Mica não estão disponíveis, mantendo legibilidade no Wayland.
 - **Pasta Home do usuário logado (`/home/<usuário>`)** adicionada como item padrão no topo da barra lateral esquerda, junto com as pastas XDG (`Área de Trabalho`, `Downloads`, `Documentos`, `Imagens`, `Músicas`, `Vídeos`).
 - **Correção TLS em `addons.rs`**: configurado `ureq` com `webpki-roots` padrão (sem exigir `platform-verifier`).
+- **Reprodução nativa de áudio e vídeo no Linux (`rf-player` + `preview.rs` + `directlook`)**:
+  - Saída de áudio real via `cpal 0.18` (ALSA/PipeWire/PulseAudio) em `crates/rf-player/src/audio_out_linux.rs`, validada a 48 kHz estéreo em tempo real.
+  - Player em Rust puro (FilmCraft + `cpal`) integrado ao painel de pré-visualização (lateral, inferior e Quick Look) com renderização de quadros de vídeo direto na interface GPUI, barra de progresso/seek, retomada de posição e leitura nativa de metadados (duração, dimensões e FPS).
+- **DirectLook nativo no Linux (`directlook`)**:
+  - Removido o sufixo `.exe` nas chamadas IPC entre `rustyfiles` e `directlook` (`look/ipc.rs`, `look/app.rs`), fundo opaco garantido no Wayland (`look/mod.rs`) e compilação nativa de ambos os binários (`cargo build -p rf-app --bins`).
+- **Arrastar e soltar (Drag-and-Drop) nativo no Linux/Wayland**:
+  - Arrastar arquivos (único ou seleção múltipla) em qualquer modo de visualização (Detalhes, Grade e Colunas) funciona tanto **dentro do RustyFiles** (pastas, barra lateral, barra de favoritos, Shelf) quanto **para fora da janela** para outros aplicativos Linux (Chrome, Firefox, Dolphin, Discord, VS Code, etc.) via `gpui` `ExternalDragPayload::Files` → `wl_data_device::start_drag` (`text/uri-list`), com validação POSIX contra drops inválidos (`is_invalid_drop` / `is_invalid_drop_as`).
+- **Ícones Freedesktop do sistema por padrão no Linux**:
+  - `icon_theme.rs` agora descobre automaticamente pacotes instalados em `~/.local/share/icons`, `~/.icons`, `/usr/local/share/icons` e `/usr/share/icons` (Breeze, Breeze-Dark, Papirus, Adwaita, etc.), filtrando pacotes apenas de cursor e detectando automaticamente o tema ativo do desktop (`kdeglobals` / `gtk-3.0/settings.ini`) como padrão no Linux.
+- **Integração de Desktop Linux & Gerenciador Padrão (`xdg-mime`)**:
+  - Criados [assets/linux/rustyfiles.desktop](assets/linux/rustyfiles.desktop) e [install-linux.sh](install-linux.sh) (instala `rustyfiles`, `directlook`, ícones SVG/PNG em `~/.local/share/icons/hicolor`, `.desktop` em `~/.local/share/applications` e suporta `--default` / `--uninstall`).
+  - A opção **Definir como gerenciador de arquivos padrão** em Configurações → Avançado agora usa `xdg-mime` nativamente no Linux (salvando e restaurando o gerenciador anterior ao desativar).
+- **Configurações limpas para Linux**:
+  - Ocultadas abas exclusivas de Windows (`Dock`, `Masaüstü`/Desktop Cover e `Hız testi`/Explorer benchmark) e cartões exclusivos de DWM/COM (`HyperGlass`/Mica, tema Explorer, `rustyfiles_dialog.dll`, `catch_explorer_windows`).
+- **Permissões POSIX editáveis (`chmod`) nas Propriedades**:
+  - Aba Segurança/Permissões em [properties_view.rs](crates/rf-app/src/properties_view.rs) exibe proprietário e grupo reais (`getpwuid`/`getgrgid`), máscara octal/simbólica (`rwxr-xr-x (0755)`), matriz interativa `Owner / Group / Others × r/w/x` e atalho rápido `Allow executing file as program (chmod +x)`.
+- **CI Linux no GitHub Actions**:
+  - Workflow [.github/workflows/linux.yml](.github/workflows/linux.yml) compila `rustyfiles` e `directlook` no Ubuntu (`x86_64-unknown-linux-gnu`) com perfil `--profile fast` e gera artefato `.tar.gz` pronto para instalação.
 
 ### Integrações nativas de sistema (`crates/rf-win`)
 - **Arquivos e Diretórios:** listagem POSIX em streaming (`listing.rs`), metadados/permissões/MIME (`fileinfo.rs`), diretórios XDG via `dirs` (`known.rs`), monitoramento em tempo real via `inotify` (`watch.rs`).
@@ -30,21 +48,11 @@ Este branch (`linux`) foca na execução **100% nativa de RustyFiles no Linux**,
 
 ## O que ainda precisa fazer (Roadmap Linux)
 
-1. **DirectLook no Linux (`directlook` binário nativo):**
-   - Compilar e testar o binário `directlook` sem o sufixo `.exe` nas chamadas IPC (`crates/rf-app/src/look/ipc.rs`).
-2. **Reprodução nativa de áudio e vídeo no Preview / DirectLook:**
-   - Substituir o stub `NullSink` em `crates/rf-player/src/audio_out.rs` por saída real via PipeWire / ALSA (`cpal` ou `rodio`) e renderização de frames de vídeo em `gpui` (ou decodificação via FFmpeg/GStreamer).
-3. **Drag-and-drop externo (Wayland / X11):**
-   - Implementar arrastar arquivos de dentro do RustyFiles para outros aplicativos Linux (`wl_data_device` / `text/uri-list`).
-4. **Integração de desktop completa:**
-   - Criar arquivo `.desktop`, ícone instalado em `~/.local/share/icons`, script de instalação (`install-linux.sh`) e opção para registrar como gerenciador de arquivos padrão via `xdg-mime default rustyfiles.desktop inode/directory`.
-   - Ativar ícones Freedesktop (Breeze/Papirus/Adwaita do sistema em `/usr/share/icons`) por padrão no Linux.
-5. **Limpeza de código legado e polimento de UI:**
-   - Ocultar nas Configurações as abas/opções exclusivas de Windows (Dock, Desktop cover, HyperGlass, Explorer theme, Velopack/ShellGuard).
+1. **Polimento adicional e código legado:**
    - Remover arquivos-fonte antigos exclusivos de Windows que não são mais compilados e limpar warnings de `dead_code`.
-   - Testar e validar atalhos de teclado, colunas de metadados (EXIF/áudio/vídeo em Rust) e propriedades POSIX (dono/grupo/permissões `chmod` editáveis na UI).
-6. **Build otimizado e empacotamento:**
-   - Validar build `--release` / `--profile fast`, criar workflow GitHub Actions para Linux (`x86_64-unknown-linux-gnu`) e gerar pacotes (AppImage / tarball / `.deb`).
+   - Colunas extras de metadados (EXIF/áudio/vídeo em Rust) e mudança de dono/grupo (`chown`) na UI.
+2. **Empacotamento distribuível:**
+   - Gerar pacotes AppImage / `.deb` / Flatpak a partir do workflow Linux existente.
 
 ---
 
@@ -57,11 +65,17 @@ Este branch (`linux`) foca na execução **100% nativa de RustyFiles no Linux**,
 
 ### Build & Execução
 ```bash
-# Build rápido de desenvolvimento
-cargo build -p rf-app --bin rustyfiles
+# Build rápido de desenvolvimento (rustyfiles + directlook)
+cargo build -p rf-app --bins
 ./target/debug/rustyfiles
 
 # Build otimizado (recomendado para uso diário)
-cargo build --profile fast -p rf-app --bin rustyfiles
+cargo build --profile fast -p rf-app --bins
 ./target/fast/rustyfiles
+
+# Instalar no sistema do usuário (~/.local/bin, ícones e .desktop)
+./install-linux.sh
+
+# Instalar e definir como gerenciador de arquivos padrão (xdg-mime)
+./install-linux.sh --default
 ```

@@ -83,6 +83,15 @@ impl AudioSink for NullSink {
     }
 }
 
+/// The system audio output (ALSA/PipeWire/PulseAudio through cpal). The name is kept from the
+/// Windows build, where this was WASAPI.
 pub fn wasapi_sink() -> anyhow::Result<Box<dyn AudioSink>> {
-    Ok(Box::new(NullSink::new(48_000, 2)))
+    #[cfg(unix)]
+    {
+        crate::audio_out_linux::open()
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(Box::new(NullSink::new(48_000, 2)))
+    }
 }

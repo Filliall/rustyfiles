@@ -1,6 +1,8 @@
 //! Önizleme için saf Rust oynatıcı: FilmCraft çözücüleriyle açma ve çözme, ses çıkışı, video çizimi.
 
 mod audio_out;
+#[cfg(unix)]
+mod audio_out_linux;
 mod clock;
 mod convert;
 mod player;

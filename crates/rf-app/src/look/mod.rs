@@ -18,6 +18,7 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
 use crate::look::config::LookSettings;
+#[cfg(windows)]
 use crate::settings::LookBackdrop;
 use geometry::Rect;
 use window::LookWindow;
@@ -45,6 +46,12 @@ fn rect(r: [f32; 4]) -> Rect {
 }
 
 fn backdrop(s: &LookSettings) -> WindowBackgroundAppearance {
+    #[cfg(not(windows))]
+    {
+        let _ = s;
+        return WindowBackgroundAppearance::Opaque;
+    }
+    #[cfg(windows)]
     // (opaque with "ClearType text" while rustyfiles' material is Solid)
     crate::theme::cleartype_material(match s.look_backdrop {
         LookBackdrop::Mica => WindowBackgroundAppearance::MicaBackdrop,

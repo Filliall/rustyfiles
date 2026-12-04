@@ -48,7 +48,11 @@ fn open_settings() {
             return;
         }
         if let Ok(me) = std::env::current_exe() {
-            let _ = std::process::Command::new(me.with_file_name("rustyfiles.exe")).arg("--settings=directlook").spawn();
+            #[cfg(windows)]
+            let name = "rustyfiles.exe";
+            #[cfg(not(windows))]
+            let name = "rustyfiles";
+            let _ = std::process::Command::new(me.with_file_name(name)).arg("--settings=directlook").spawn();
         }
     });
 }

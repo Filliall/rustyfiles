@@ -356,6 +356,7 @@ pub struct PropsView {
     sig_sel: usize,
     security: Option<Result<rf_win::security::Security, String>>,
     sec_sel: usize,
+    sec_err: Option<String>,
     link: Option<rf_win::shortcut::Details>,
     link_loaded: Option<rf_win::shortcut::Details>,
     link_inputs: Option<LinkInputs>,
@@ -474,6 +475,7 @@ impl PropsView {
             sig_sel: 0,
             security: None,
             sec_sel: 0,
+            sec_err: None,
             link: None,
             link_loaded: None,
             link_inputs: None,
@@ -1560,103 +1562,234 @@ impl PropsView {
     }
 
     fn render_security(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        use rf_win::security::{RIGHTS, Right};
+        #[cfg(target_os = "linux")]
+        {
+            return self.render_posix_security(p, cx);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            use rf_win::security::{RIGHTS, Right};
+            let s = match &self.security {
+                None => return vec![note(p, t!("Yükleniyor…"))],
+                Some(Err(e)) => return vec![card(p, vec![row(p, t!("Hata"), e.clone())]), self.win_props_link(p, cx)],
+                Some(Ok(s)) => s,
+            };
+            let is_dir = self.is_dir();
+            let mut out = vec![card(
+                p,
+                vec![
+                    row(p, t!("Nesne adı"), breakable(&self.paths[0].to_string_lossy())),
+                    row(p, t!("Sahip"), s.owner.clone().unwrap_or_else(|| "—".into())),
+                ],
+            )];
+            if s.null_dacl {
+                out.push(note(p, t!("Bu öğenin izin listesi yok: herkes her şeyi yapabilir.")));
+                out.push(self.win_props_link(p, cx));
+                return out;
+            }
+            let sel = self.sec_sel.min(s.entries.len().saturating_sub(1));
+            let mut list = vec![section(p, t!("Grup veya kullanıcı adları"))];
+            for (k, e) in s.entries.iter().enumerate() {
+                let on = k == sel;
+                let group = e.sid.starts_with("S-1-5-32-") || e.sid == "S-1-1-0" || e.sid == "S-1-5-11" || e.sid.starts_with("S-1-15-");
+                list.push(
+                    h_flex()
+                        .id(("ace", k))
+                        .gap_2()
+                        .px_2()
+                        .py(px(5.))
+                        .rounded(px(4.))
+                        .items_center()
+                        .text_sm()
+                        .cursor_pointer()
+                        .when(on, |d| d.bg(p.hover))
+                        .hover(|d| d.bg(p.hover))
+                        .child(Icon::new(if group { L::Users } else { L::User }).size(px(14.)).text_color(p.text_secondary))
+                        .child(div().flex_1().min_w_0().truncate().child(e.name.clone()))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.sec_sel = k;
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+            out.push(card(p, list));
+            if let Some(e) = s.entries.get(sel) {
+                let allow = rf_win::security::ticks(e.allow, is_dir);
+                let deny = rf_win::security::ticks(e.deny, is_dir);
+                let mark = |on: bool| {
+                    div()
+                        .w(px(70.))
+                        .flex()
+                        .justify_center()
+                        .children(on.then(|| Icon::new(L::Check).size(px(14.)).text_color(p.accent)))
+                };
+                let mut rows = vec![
+                    h_flex()
+                        .py(px(5.))
+                        .text_xs()
+                        .text_color(p.text_secondary)
+                        .child(div().flex_1().min_w_0().truncate().child(format!("{} {}", e.name, t!("için izinler"))))
+                        .child(div().w(px(70.)).flex().justify_center().child(t!("İzin ver")))
+                        .child(div().w(px(70.)).flex().justify_center().child(t!("Reddet")))
+                        .into_any_element(),
+                ];
+                for r in RIGHTS {
+                    if r == Right::List && !is_dir {
+                        continue;
+                    }
+                    let label = match r {
+                        Right::Full => t!("Tam denetim"),
+                        Right::Modify => t!("Değiştirme"),
+                        Right::ReadExecute => t!("Okuma ve yürütme"),
+                        Right::List => t!("Klasör içeriğini listeleme"),
+                        Right::Read => t!("Okuma"),
+                        Right::Write => t!("Yazma"),
+                        Right::Special => t!("Özel izinler"),
+                    };
+                    rows.push(
+                        h_flex()
+                            .py(px(5.))
+                            .text_sm()
+                            .items_center()
+                            .child(div().flex_1().child(label))
+                            .child(mark(allow.contains(&r)))
+                            .child(mark(deny.contains(&r)))
+                            .into_any_element(),
+                    );
+                }
+                out.push(card(p, rows));
+            }
+            if s.protected {
+                out.push(note(p, t!("Bu öğe izinlerini üst klasörden devralmıyor.")));
+            }
+            out.push(note(p, t!("İzinleri değiştirmek için Windows'un Güvenlik penceresini kullanın (yönetici izni isteyebilir).")));
+            out.push(self.win_props_link(p, cx));
+            out
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn apply_posix_mode(&mut self, new_mode: u32, cx: &mut Context<Self>) {
+        let Some(path) = self.paths.first().cloned() else { return };
+        match rf_win::security::set_mode(&path, new_mode) {
+            Ok(()) => {
+                self.sec_err = None;
+                if let Some(Ok(sec)) = self.security.as_mut() {
+                    sec.mode = new_mode & 0o7777;
+                }
+            }
+            Err(e) => {
+                self.sec_err = Some(format!("{e:#}"));
+            }
+        }
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn render_posix_security(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let s = match &self.security {
             None => return vec![note(p, t!("Yükleniyor…"))],
-            Some(Err(e)) => return vec![card(p, vec![row(p, t!("Hata"), e.clone())]), self.win_props_link(p, cx)],
+            Some(Err(e)) => return vec![card(p, vec![row(p, t!("Hata"), e.clone())])],
             Some(Ok(s)) => s,
         };
-        let is_dir = self.is_dir();
+        let mode = s.mode;
         let mut out = vec![card(
             p,
             vec![
                 row(p, t!("Nesne adı"), breakable(&self.paths[0].to_string_lossy())),
                 row(p, t!("Sahip"), s.owner.clone().unwrap_or_else(|| "—".into())),
+                row(p, "Group", s.group.clone().unwrap_or_else(|| "—".into())),
+                row(p, "POSIX (chmod)", rf_win::security::format_mode(mode)),
             ],
         )];
-        if s.null_dacl {
-            out.push(note(p, t!("Bu öğenin izin listesi yok: herkes her şeyi yapabilir.")));
-            out.push(self.win_props_link(p, cx));
-            return out;
-        }
-        let sel = self.sec_sel.min(s.entries.len().saturating_sub(1));
-        let mut list = vec![section(p, t!("Grup veya kullanıcı adları"))];
-        for (k, e) in s.entries.iter().enumerate() {
-            let on = k == sel;
-            let group = e.sid.starts_with("S-1-5-32-") || e.sid == "S-1-1-0" || e.sid == "S-1-5-11" || e.sid.starts_with("S-1-15-");
-            list.push(
+        let perm_box = |id: (&'static str, usize), on: bool, bit: u32, cx: &mut Context<Self>| {
+            let next = if on { mode & !bit } else { mode | bit };
+            div()
+                .w(px(72.))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id(id)
+                        .size(px(20.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(if on { p.accent } else { p.border })
+                        .when(on, |d| d.bg(p.accent))
+                        .when(!on, |d| d.bg(p.tile_bg).hover(|s| s.bg(p.hover)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .children(on.then(|| Icon::new(L::Check).size(px(13.)).text_color(gpui_kit::white())))
+                        .on_click(cx.listener(move |v, _, _, cx| v.apply_posix_mode(next, cx))),
+                )
+        };
+        let mut rows = vec![
+            h_flex()
+                .py(px(5.))
+                .text_xs()
+                .text_color(p.text_secondary)
+                .child(div().flex_1().child("POSIX"))
+                .child(div().w(px(72.)).flex().justify_center().child(t!("Okuma")))
+                .child(div().w(px(72.)).flex().justify_center().child(t!("Yazma")))
+                .child(div().w(px(72.)).flex().justify_center().child("Exec (x)"))
+                .into_any_element(),
+        ];
+        let scopes: [(&str, u32, u32, u32); 3] = [
+            (t!("Sahip"), 0o400, 0o200, 0o100),
+            ("Group", 0o040, 0o020, 0o010),
+            ("Others", 0o004, 0o002, 0o001),
+        ];
+        for (idx, (label, r_bit, w_bit, x_bit)) in scopes.into_iter().enumerate() {
+            rows.push(
                 h_flex()
-                    .id(("ace", k))
-                    .gap_2()
-                    .px_2()
-                    .py(px(5.))
-                    .rounded(px(4.))
-                    .items_center()
+                    .py(px(6.))
                     .text_sm()
-                    .cursor_pointer()
-                    .when(on, |d| d.bg(p.hover))
-                    .hover(|d| d.bg(p.hover))
-                    .child(Icon::new(if group { L::Users } else { L::User }).size(px(14.)).text_color(p.text_secondary))
-                    .child(div().flex_1().min_w_0().truncate().child(e.name.clone()))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.sec_sel = k;
-                        cx.notify();
-                    }))
+                    .items_center()
+                    .child(div().flex_1().child(label))
+                    .child(perm_box(("posix-r", idx), mode & r_bit != 0, r_bit, cx))
+                    .child(perm_box(("posix-w", idx), mode & w_bit != 0, w_bit, cx))
+                    .child(perm_box(("posix-x", idx), mode & x_bit != 0, x_bit, cx))
                     .into_any_element(),
             );
         }
-        out.push(card(p, list));
-        if let Some(e) = s.entries.get(sel) {
-            let allow = rf_win::security::ticks(e.allow, is_dir);
-            let deny = rf_win::security::ticks(e.deny, is_dir);
-            let mark = |on: bool| {
-                div()
-                    .w(px(70.))
-                    .flex()
-                    .justify_center()
-                    .children(on.then(|| Icon::new(L::Check).size(px(14.)).text_color(p.accent)))
-            };
-            let mut rows = vec![
-                h_flex()
-                    .py(px(5.))
-                    .text_xs()
-                    .text_color(p.text_secondary)
-                    .child(div().flex_1().min_w_0().truncate().child(format!("{} {}", e.name, t!("için izinler"))))
-                    .child(div().w(px(70.)).flex().justify_center().child(t!("İzin ver")))
-                    .child(div().w(px(70.)).flex().justify_center().child(t!("Reddet")))
-                    .into_any_element(),
-            ];
-            for r in RIGHTS {
-                if r == Right::List && !is_dir {
-                    continue;
-                }
-                let label = match r {
-                    Right::Full => t!("Tam denetim"),
-                    Right::Modify => t!("Değiştirme"),
-                    Right::ReadExecute => t!("Okuma ve yürütme"),
-                    Right::List => t!("Klasör içeriğini listeleme"),
-                    Right::Read => t!("Okuma"),
-                    Right::Write => t!("Yazma"),
-                    Right::Special => t!("Özel izinler"),
-                };
-                rows.push(
+        out.push(card(p, rows));
+        if !self.is_dir() {
+            let exec_on = mode & 0o100 != 0;
+            let next_exec = if exec_on { mode & !0o111 } else { mode | 0o111 };
+            out.push(card(
+                p,
+                vec![
                     h_flex()
-                        .py(px(5.))
-                        .text_sm()
+                        .id("posix-exec-quick")
+                        .py(px(4.))
+                        .gap_2p5()
                         .items_center()
-                        .child(div().flex_1().child(label))
-                        .child(mark(allow.contains(&r)))
-                        .child(mark(deny.contains(&r)))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |v, _, _, cx| v.apply_posix_mode(next_exec, cx)))
+                        .child(
+                            div()
+                                .size(px(18.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(if exec_on { p.accent } else { p.border })
+                                .when(exec_on, |d| d.bg(p.accent))
+                                .when(!exec_on, |d| d.bg(p.tile_bg))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .children(exec_on.then(|| Icon::new(L::Check).size(px(12.)).text_color(gpui_kit::white()))),
+                        )
+                        .child(div().text_sm().child("Allow executing file as program (chmod +x)"))
                         .into_any_element(),
-                );
-            }
-            out.push(card(p, rows));
+                ],
+            ));
         }
-        if s.protected {
-            out.push(note(p, t!("Bu öğe izinlerini üst klasörden devralmıyor.")));
+        if let Some(err) = &self.sec_err {
+            out.push(card(p, vec![row(p, t!("Hata"), err.clone())]));
         }
-        out.push(note(p, t!("İzinleri değiştirmek için Windows'un Güvenlik penceresini kullanın (yönetici izni isteyebilir).")));
-        out.push(self.win_props_link(p, cx));
         out
     }
 

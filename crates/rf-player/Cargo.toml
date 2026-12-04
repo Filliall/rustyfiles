@@ -16,3 +16,6 @@ filmcraft-color.workspace = true
 filmcraft-time.workspace = true
 # the local stream of a file being downloaded (HyperDownload): plain http to 127.0.0.1, no TLS
 ureq = { version = "3.5", default-features = false }
+
+[target."cfg(unix)".dependencies]
+cpal = "0.18"

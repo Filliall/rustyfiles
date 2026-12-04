@@ -255,23 +255,124 @@ pub mod ctxmenu {
 
 pub mod default_fm {
     use std::path::PathBuf;
+    use std::process::Command;
+
     pub const APP_NAME: &str = "rustyfiles";
     pub const CLASSES: &str = "";
+    const DESKTOP_ID: &str = "rustyfiles.desktop";
+
     #[derive(Debug, Clone)]
     pub struct OtherHandler {
         pub command: String,
         pub program: Option<PathBuf>,
         pub program_exists: bool,
     }
-    pub fn is_enabled(_classes: &str) -> bool { false }
-    pub fn enable(_exe: &str, _classes: &str) -> anyhow::Result<()> { Ok(()) }
-    pub fn disable(_classes: &str) -> anyhow::Result<()> { Ok(()) }
+
+    fn query_default() -> Option<String> {
+        let out = Command::new("xdg-mime").args(["query", "default", "inode/directory"]).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (!s.is_empty()).then_some(s)
+    }
+
+    fn prev_handler_path() -> Option<PathBuf> {
+        dirs::config_dir().map(|d| d.join("rustyfiles").join("previous_fm.txt"))
+    }
+
+    fn ensure_desktop_entry(exe: &str) -> anyhow::Result<()> {
+        let Some(data) = dirs::data_local_dir() else {
+            anyhow::bail!("could not locate XDG data dir");
+        };
+        let apps = data.join("applications");
+        std::fs::create_dir_all(&apps)?;
+        let exec = if exe.trim().is_empty() { "rustyfiles" } else { exe.trim() };
+        let desktop = format!(
+            "[Desktop Entry]\n\
+             Type=Application\n\
+             Name=RustyFiles\n\
+             GenericName=File Manager\n\
+             Comment=Fast native file manager written in Rust\n\
+             Exec={exec} %U\n\
+             Icon=rustyfiles\n\
+             Terminal=false\n\
+             Categories=System;FileTools;FileManager;Utility;\n\
+             MimeType=inode/directory;\n\
+             StartupNotify=true\n\
+             StartupWMClass=rustyfiles\n"
+        );
+        std::fs::write(apps.join(DESKTOP_ID), desktop)?;
+        let _ = Command::new("update-desktop-database").arg(&apps).status();
+        Ok(())
+    }
+
+    pub fn is_enabled(_classes: &str) -> bool {
+        query_default().is_some_and(|d| d == DESKTOP_ID)
+    }
+
+    pub fn enable(exe: &str, _classes: &str) -> anyhow::Result<()> {
+        ensure_desktop_entry(exe)?;
+        if let Some(prev) = query_default().filter(|d| d != DESKTOP_ID) {
+            if let Some(p) = prev_handler_path() {
+                if let Some(parent) = p.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(p, prev);
+            }
+        }
+        let st = Command::new("xdg-mime").args(["default", DESKTOP_ID, "inode/directory"]).status()?;
+        if !st.success() {
+            anyhow::bail!("xdg-mime default failed with {st}");
+        }
+        Ok(())
+    }
+
+    pub fn disable(_classes: &str) -> anyhow::Result<()> {
+        let saved = prev_handler_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s != DESKTOP_ID);
+        let fallback = saved.or_else(|| {
+            let candidates = [
+                "org.kde.dolphin.desktop",
+                "org.gnome.Nautilus.desktop",
+                "thunar.desktop",
+                "nemo.desktop",
+                "caja.desktop",
+                "pcmanfm-qt.desktop",
+                "pcmanfm.desktop",
+            ];
+            let dirs: Vec<PathBuf> = [
+                dirs::data_local_dir().map(|d| d.join("applications")),
+                Some(PathBuf::from("/usr/local/share/applications")),
+                Some(PathBuf::from("/usr/share/applications")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            candidates
+                .into_iter()
+                .find(|id| dirs.iter().any(|d| d.join(id).is_file()))
+                .map(str::to_string)
+        });
+        if let Some(target) = fallback {
+            let st = Command::new("xdg-mime").args(["default", &target, "inode/directory"]).status()?;
+            if !st.success() {
+                anyhow::bail!("xdg-mime restore {target} failed with {st}");
+            }
+        }
+        Ok(())
+    }
+
     pub fn heal(_exe: &str, _classes: &str) -> bool { false }
     pub fn add_archives(_exe: &str, _classes: &str) -> bool { false }
     pub fn forwarded_recently(_arg: &str) -> bool { false }
     pub fn note_forward(_arg: &str) {}
     pub fn other_folder_handler(_classes: &str) -> Option<OtherHandler> { None }
-    pub fn take_over_folders(_exe: &str, _classes: &str) -> anyhow::Result<()> { Ok(()) }
+    pub fn take_over_folders(exe: &str, classes: &str) -> anyhow::Result<()> {
+        enable(exe, classes)
+    }
 }
 
 pub mod desktop {}
@@ -306,8 +407,21 @@ pub mod dnd {
     }
     pub fn drag_out(_owner: isize, _ui_thread: u32, _paths: &[PathBuf]) -> anyhow::Result<()> { Ok(()) }
     pub fn drag_out_copy_only(_owner: isize, _ui_thread: u32, _paths: &[PathBuf]) -> anyhow::Result<()> { Ok(()) }
-    pub fn is_invalid_drop(_sources: &[PathBuf], _dest: &Path) -> bool { false }
-    pub fn is_invalid_drop_as(_sources: &[PathBuf], _dest: &Path, _kind: Transfer) -> bool { false }
+    pub fn is_invalid_drop(sources: &[PathBuf], dest: &Path) -> bool {
+        if sources.is_empty() {
+            return true;
+        }
+        sources.iter().any(|s| dest == s || dest.starts_with(s) || s.parent() == Some(dest))
+    }
+    pub fn is_invalid_drop_as(sources: &[PathBuf], dest: &Path, kind: Transfer) -> bool {
+        if sources.is_empty() {
+            return true;
+        }
+        if sources.iter().any(|s| dest == s || dest.starts_with(s)) {
+            return true;
+        }
+        kind == Transfer::Move && sources.iter().all(|s| s.parent() == Some(dest))
+    }
     pub fn set_plain_drag(_mode: u8) {}
     pub fn sweep_drag_images() {}
 }
@@ -787,8 +901,10 @@ pub mod scrollbars {
 }
 
 pub mod security {
-    use std::os::unix::fs::MetadataExt;
+    use std::ffi::CStr;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::Path;
+
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Right { Full, Modify, ReadExecute, List, Read, Write, Special }
     pub const RIGHTS: [Right; 7] = [Right::Full, Right::Modify, Right::ReadExecute, Right::List, Right::Read, Right::Write, Right::Special];
@@ -802,19 +918,74 @@ pub mod security {
     #[derive(Debug, Clone, Default)]
     pub struct Security {
         pub owner: Option<String>,
+        pub group: Option<String>,
+        pub uid: u32,
+        pub gid: u32,
+        pub mode: u32,
         pub entries: Vec<Entry>,
         pub null_dacl: bool,
         pub protected: bool,
     }
+
+    fn user_name(uid: u32) -> String {
+        unsafe {
+            let pw = libc::getpwuid(uid as libc::uid_t);
+            if !pw.is_null() && !(*pw).pw_name.is_null() {
+                if let Ok(s) = CStr::from_ptr((*pw).pw_name).to_str() {
+                    return format!("{s} ({uid})");
+                }
+            }
+        }
+        format!("uid:{uid}")
+    }
+
+    fn group_name(gid: u32) -> String {
+        unsafe {
+            let gr = libc::getgrgid(gid as libc::gid_t);
+            if !gr.is_null() && !(*gr).gr_name.is_null() {
+                if let Ok(s) = CStr::from_ptr((*gr).gr_name).to_str() {
+                    return format!("{s} ({gid})");
+                }
+            }
+        }
+        format!("gid:{gid}")
+    }
+
+    /// Formats a POSIX mode bitmask as e.g. `rwxr-xr-x (0755)`.
+    pub fn format_mode(mode: u32) -> String {
+        let bits = mode & 0o7777;
+        let mut s = String::with_capacity(9);
+        for shift in [6, 3, 0] {
+            s.push(if bits & (4 << shift) != 0 { 'r' } else { '-' });
+            s.push(if bits & (2 << shift) != 0 { 'w' } else { '-' });
+            s.push(if bits & (1 << shift) != 0 { 'x' } else { '-' });
+        }
+        format!("{s} ({bits:04o})")
+    }
+
     pub fn read(path: &Path) -> anyhow::Result<Security> {
         let m = std::fs::metadata(path)?;
+        let uid = m.uid();
+        let gid = m.gid();
+        let mode = m.mode() & 0o7777;
         Ok(Security {
-            owner: Some(format!("uid:{} gid:{} mode:{:o}", m.uid(), m.gid(), m.mode() & 0o7777)),
+            owner: Some(user_name(uid)),
+            group: Some(group_name(gid)),
+            uid,
+            gid,
+            mode,
             entries: Vec::new(),
             null_dacl: false,
             protected: false,
         })
     }
+
+    pub fn set_mode(path: &Path, mode: u32) -> anyhow::Result<()> {
+        let perms = std::fs::Permissions::from_mode(mode & 0o7777);
+        std::fs::set_permissions(path, perms)?;
+        Ok(())
+    }
+
     pub fn ticks(_mask: u32, _is_dir: bool) -> Vec<Right> { Vec::new() }
 }
 

@@ -73,9 +73,11 @@ pub struct Preview {
     /// Archive top level / shortcut target for the current target.
     extra: Option<(PathBuf, Extra)>,
     _extra_task: Option<Task<()>>,
-    /// Our own audio / video player for the current target (Media Foundation, in the host
-    /// window): created on the first Play, never by just selecting a file.
+    /// Our own audio / video player for the current target (pure-Rust FilmCraft + cpal):
+    /// created on the first Play, never by just selecting a file.
     player: Option<PlayerUi>,
+    /// Video frame textures waiting to be released on the next render / entity release.
+    pending_drops: Vec<std::sync::Arc<RenderImage>>,
     /// The file whose playback was last stopped part way, where (seconds) and its length: Play on it goes on from there (`left_at`).
     resume: Option<(PathBuf, f64, f64)>,
     /// The last thumbnail shown, and when the target last changed: while the next file's
@@ -106,16 +108,78 @@ const HOLD: std::time::Duration = std::time::Duration::from_millis(300);
 
 struct PlayerUi {
     path: PathBuf,
-    /// Play was pressed at least once: a video now shows in the host window.
+    /// Play was pressed at least once (opening or playing).
     started: bool,
-    /// The video's screen rect last sent to the host.
-    rect: Option<[i32; 4]>,
+    /// Whether this item has video frames to display in the preview box.
+    video: bool,
+    /// Opening the media file on a background thread.
+    opening: bool,
+    /// Error message if opening/decoding failed.
+    failed: Option<String>,
+    /// Active pure-Rust player (FilmCraft decoders + cpal audio sink on Linux).
+    player: Option<rf_player::Player>,
+    /// Natural display dimensions of the video (pixel aspect ratio applied).
+    dims: (f32, f32),
+    /// Target device-pixel dimensions for the next frame conversion.
+    target: (u32, u32),
+    /// Current rendered video frame and previous frame (kept 1 frame before GPU drop).
+    image: Option<std::sync::Arc<RenderImage>>,
+    previous: Option<std::sync::Arc<RenderImage>>,
+    shown_pts: f64,
+    converting: bool,
     state: Option<rf_win::preview_host::MediaState>,
     /// The seek bar's bounds (window coordinates), for click-to-seek.
     bar: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Where the first play starts (the place this file was left at), until it has been used.
     resume_at: Option<f64>,
+    _open: Option<Task<()>>,
     _poll: Option<Task<()>>,
+}
+
+fn bgra_image(w: u32, h: u32, data: Vec<u8>) -> Option<std::sync::Arc<RenderImage>> {
+    let buf = image::RgbaImage::from_raw(w, h, data)?;
+    Some(std::sync::Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
+}
+
+fn format_media_duration(secs: f64) -> String {
+    let t = secs.max(0.0).round() as u64;
+    if t >= 3600 {
+        format!("{:02}:{:02}:{:02}", t / 3600, (t / 60) % 60, t % 60)
+    } else {
+        format!("{:02}:{:02}", t / 60, t % 60)
+    }
+}
+
+/// Reads media/image metadata (duration, dimensions, frame rate) via platform properties
+/// with a native Linux fallback using `rf_player` and `image`.
+fn read_media_props(path: &Path) -> Vec<(&'static str, String)> {
+    let props = rf_win::props::media_props(path);
+    if !props.is_empty() {
+        return props;
+    }
+    let mut out = Vec::new();
+    if rf_player::can_open(path) {
+        if let Ok(m) = rf_player::open(path) {
+            let dur = m.duration();
+            if dur > 0.0 && dur.is_finite() {
+                out.push(("Süre", format_media_duration(dur)));
+            }
+            if let Some(v) = m.info().video.as_ref() {
+                if v.width > 0 && v.height > 0 {
+                    out.push(("Boyutlar", format!("{} × {}", v.width, v.height)));
+                }
+                let fps = v.frame_rate.as_f64();
+                if fps > 0.0 && fps.is_finite() {
+                    out.push(("Kare hızı", format!("{fps:.2} fps")));
+                }
+            }
+            return out;
+        }
+    }
+    if let Ok((w, h)) = image::image_dimensions(path) {
+        out.push(("Boyutlar", format!("{w} × {h}")));
+    }
+    out
 }
 
 /// The place a file that stopped at `position` of `duration` seconds is taken up again, `None` when it starts over: one that had
@@ -131,7 +195,8 @@ fn left_at(position: f64, duration: f64) -> Option<f64> {
 /// A closing window (or tab) must not leave audio playing: the app can stay in the tray.
 impl Drop for Preview {
     fn drop(&mut self) {
-        if self.host.take().is_some() || self.player.as_ref().is_some_and(|p| p.started) {
+        self.player = None;
+        if self.host.take().is_some() {
             rf_win::preview_host::detach_for_hide();
             rf_win::sta::run_preview(|_| rf_win::preview_host::hide());
         }
@@ -161,6 +226,13 @@ fn is_text_like(e: &Entry) -> bool {
 impl Preview {
     pub fn new(images: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         cx.observe(&images, |_, _, cx| cx.notify()).detach();
+        cx.on_release(|pv: &mut Self, cx| {
+            pv.stop_player();
+            for img in pv.pending_drops.drain(..) {
+                cx.drop_image(img, None);
+            }
+        })
+        .detach();
         Self {
             target: None,
             text: None,
@@ -179,6 +251,7 @@ impl Preview {
             extra: None,
             _extra_task: None,
             player: None,
+            pending_drops: Vec::new(),
             resume: None,
             last_thumb: None,
             archive_copy: None,
@@ -233,21 +306,7 @@ impl Preview {
         let video = matches!(cat, Category::Video);
         let video_on = playable && video && !self.occluded && self.player.as_ref().is_some_and(|pl| pl.path == path && pl.started);
         let visual: AnyElement = if video_on {
-            let me = cx.entity().downgrade();
-            let hp = path.clone();
-            div()
-                .size_full()
-                .bg(gpui_kit::black())
-                .child(
-                    canvas(
-                        move |bounds, window, cx| {
-                            let _ = me.update(cx, |pv, _| pv.place_video(hp.clone(), bounds, window));
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .size_full(),
-                )
-                .into_any_element()
+            self.render_video_box(path.clone(), &p, cx)
         } else if handler {
             let me = cx.entity().downgrade();
             let hp = real.unwrap_or_else(|| path.clone());
@@ -353,8 +412,7 @@ impl Preview {
     pub fn set_occluded(&mut self, occluded: bool) {
         if occluded && !self.occluded {
             self.hide_host();
-            // a video window would float over the menu / dialog: stop (audio may keep playing)
-            if self.player.as_ref().is_some_and(|pl| pl.rect.is_some()) {
+            if self.player.as_ref().is_some_and(|pl| pl.started) {
                 self.stop_player();
             }
         }
@@ -385,22 +443,35 @@ impl Preview {
         }
     }
 
-    /// Stops our player (and hides its video).
+    /// Stops our player (and queues any decoded GPU frame textures for release).
     fn stop_player(&mut self) {
-        let Some(pl) = self.player.take() else { return };
+        let Some(mut pl) = self.player.take() else { return };
+        if let Some(im) = pl.image.take() {
+            self.pending_drops.push(im);
+        }
+        if let Some(im) = pl.previous.take() {
+            self.pending_drops.push(im);
+        }
         if !pl.started {
             return;
         }
         // (remembered for the one file that played last; a file played to its end starts over)
-        if let Some(st) = pl.state {
+        let st = pl
+            .player
+            .as_ref()
+            .map(|p| {
+                let s = p.state();
+                rf_win::preview_host::MediaState { playing: s.playing, position: s.position, duration: s.duration }
+            })
+            .or(pl.state);
+        if let Some(st) = st {
             match left_at(st.position, st.duration) {
                 Some(at) => self.resume = Some((pl.path, at, st.duration)),
                 None if self.resume.as_ref().is_some_and(|r| r.0 == pl.path) => self.resume = None,
                 None => {}
             }
         }
-        rf_win::preview_host::detach_for_hide();
-        rf_win::sta::run_preview(|_| rf_win::preview_host::hide());
+        // Dropping `pl` drops `rf_player::Player`, immediately signalling its threads & audio sink to stop.
     }
 
     /// The file on disk for the target `path`: itself, or for an item inside an archive its extracted copy (None until it is there).
@@ -440,7 +511,7 @@ impl Preview {
         self.archive_copy = Some((path.clone(), real.clone()));
         // the length, the resolution and the like are read from the copy
         if is_rich(&e) {
-            let work = cx.background_spawn(async move { rf_win::props::media_props(&real) });
+            let work = cx.background_spawn(async move { read_media_props(&real) });
             let p = path.clone();
             self._media_task = Some(cx.spawn(async move |this, cx| {
                 let props = work.await;
@@ -460,9 +531,9 @@ impl Preview {
         }
     }
 
-    /// Audio / video with no Windows preview handler: our own player.
+    /// Audio / video playable by our pure-Rust player (`rf-player`).
     fn playable(&self, path: &Path, e: &Entry) -> bool {
-        !e.is_dir() && !e.is_cloud_placeholder() && matches!(icons::category(e), Category::Video | Category::Audio) && rf_win::preview_host::is_playable(path)
+        !e.is_dir() && !e.is_cloud_placeholder() && matches!(icons::category(e), Category::Video | Category::Audio) && rf_player::can_open(path)
     }
 
     fn owner(window: &Window) -> Option<isize> {
@@ -473,21 +544,10 @@ impl Preview {
         }
     }
 
-    fn screen_rect(bounds: Bounds<Pixels>, window: &Window) -> [i32; 4] {
-        let scale = window.scale_factor();
-        let origin = window.bounds().origin;
-        [
-            ((f32::from(origin.x) + f32::from(bounds.origin.x)) * scale).round() as i32,
-            ((f32::from(origin.y) + f32::from(bounds.origin.y)) * scale).round() as i32,
-            ((f32::from(origin.x) + f32::from(bounds.origin.x + bounds.size.width)) * scale).round() as i32,
-            ((f32::from(origin.y) + f32::from(bounds.origin.y + bounds.size.height)) * scale).round() as i32,
-        ]
-    }
-
     /// Play / pause pressed.
     fn player_toggle(&mut self, video: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some((path, _)) = self.target.clone() else { return };
-        let Some(owner) = Self::owner(window) else { return };
+        let owner = Self::owner(window).unwrap_or(0);
         if self.real_of(&path).is_none() {
             // inside an archive and not extracted yet: Play fetches it first, whatever its size (as DirectLook does)
             self.play_wait = Some((video, owner));
@@ -500,88 +560,248 @@ impl Preview {
         self.player_start(video, owner, cx);
     }
 
-    /// Starts, pauses or goes on with the target, whose file is on disk (`real_of`).
-    fn player_start(&mut self, video: bool, owner: isize, cx: &mut Context<Self>) {
+    /// Starts, pauses or resumes the native `rf-player` for the target file on disk (`real_of`).
+    fn player_start(&mut self, video: bool, _owner: isize, cx: &mut Context<Self>) {
         let Some((path, _)) = self.target.clone() else { return };
         let Some(media) = self.real_of(&path) else { return };
         let resume_at = self.resume.as_ref().filter(|r| r.0 == path).map(|r| r.1);
-        let pl = self.player.get_or_insert_with(|| PlayerUi { path: path.clone(), started: false, rect: None, state: None, bar: Default::default(), resume_at, _poll: None });
-        let playing = pl.state.is_some_and(|s| s.playing);
-        if playing {
-            rf_win::sta::run_preview(|_| rf_win::preview_host::media_pause());
-        } else if !video {
-            // audio: no window to show
-            pl.started = true;
-            let from = pl.resume_at.take();
-            rf_win::preview_host::begin_show(owner);
-            rf_win::sta::run_preview(move |_| rf_win::preview_host::media_play_from(owner, &media, None, from));
-        } else if pl.started {
-            let rect = pl.rect;
-            rf_win::preview_host::begin_show(owner);
-            rf_win::sta::run_preview(move |_| rf_win::preview_host::media_play(owner, &media, rect));
-        } else {
-            // the video box takes its place on the next frame and starts playback there
-            pl.started = true;
+        let pl = self.player.get_or_insert_with(|| PlayerUi {
+            path: path.clone(),
+            started: false,
+            video,
+            opening: false,
+            failed: None,
+            player: None,
+            dims: (16.0, 9.0),
+            target: (640, 360),
+            image: None,
+            previous: None,
+            shown_pts: f64::NAN,
+            converting: false,
+            state: None,
+            bar: Default::default(),
+            resume_at,
+            _open: None,
+            _poll: None,
+        });
+        if let Some(p) = pl.player.as_mut() {
+            let st = p.state();
+            if st.playing {
+                p.pause();
+            } else {
+                p.play();
+            }
+            let st2 = p.state();
+            pl.state = Some(rf_win::preview_host::MediaState { playing: st2.playing, position: st2.position, duration: st2.duration });
+            if st2.playing {
+                self.ensure_player_tick(cx);
+            }
+            cx.notify();
+            return;
         }
-        if pl._poll.is_none() {
-            pl._poll = Some(cx.spawn(async move |this, cx| {
-                // stops after ~2 s without playback (idle: no wake-ups); Play starts it again
-                let mut idle = 0u32;
-                loop {
-                    cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
-                    let (tx, rx) = futures::channel::oneshot::channel();
-                    rf_win::sta::run_preview(move |_| {
-                        let _ = tx.send(rf_win::preview_host::media_state());
-                    });
-                    let st = rx.await.ok().flatten();
-                    idle = if st.is_some_and(|s| s.playing) { 0 } else { idle + 1 };
-                    let alive = this.update(cx, |pv, cx| {
-                        let Some(pl) = pv.player.as_mut() else { return false };
-                        if pl.state != st {
-                            pl.state = st;
-                            cx.notify();
+        if pl.opening {
+            return;
+        }
+        pl.started = true;
+        pl.video = video;
+        pl.opening = true;
+        pl.failed = None;
+        let from = pl.resume_at.take();
+        let open_path = media.clone();
+        let volume = cx.try_global::<crate::look::config::LookSettings>().map_or(1.0, |s| s.look_volume.clamp(0.0, 1.0));
+        let job = cx.background_spawn(async move {
+            let m = rf_player::open(&open_path)?;
+            let sink: Box<dyn rf_player::AudioSink> = if std::env::var_os("RUSTYFILES_MUTE").is_some() {
+                Box::new(rf_player::NullSink::new(48000, 2))
+            } else {
+                rf_player::wasapi_sink().unwrap_or_else(|e| {
+                    log::warn!("preview audio sink: {e:#}");
+                    Box::new(rf_player::NullSink::new(48000, 2))
+                })
+            };
+            Ok::<_, anyhow::Error>((m, sink))
+        });
+        let target_path = path.clone();
+        pl._open = Some(cx.spawn(async move |this, cx| {
+            let res = job.await;
+            let _ = this.update(cx, |pv, cx| {
+                let Some(pl) = pv.player.as_mut().filter(|p| p.path == target_path) else { return };
+                pl.opening = false;
+                pl._open = None;
+                match res {
+                    Ok((m, sink)) => {
+                        let has_video = m.info().has_video();
+                        pl.video = has_video;
+                        if let Some(v) = m.info().video.as_ref() {
+                            let par = if v.par.1 > 0 { v.par.0 as f32 / v.par.1 as f32 } else { 1.0 };
+                            let dims = ((v.width as f32 * par).max(1.0), (v.height as f32).max(1.0));
+                            pl.dims = dims;
+                            // Sensible initial target before canvas measures the box
+                            let k = (640.0 / dims.0).min(480.0 / dims.1).min(1.0);
+                            pl.target = (((dims.0 * k) as u32).max(2), ((dims.1 * k) as u32).max(2));
                         }
-                        if idle >= 8 {
-                            pl._poll = None; // drops this task after the update
-                            return false;
+                        let mut player = rf_player::Player::new(m, sink);
+                        player.set_volume(volume);
+                        if let Some(t) = from {
+                            player.seek(t);
                         }
-                        true
-                    });
-                    if !matches!(alive, Ok(true)) {
-                        break;
+                        player.play();
+                        let s = player.state();
+                        pl.state = Some(rf_win::preview_host::MediaState { playing: s.playing, position: s.position, duration: s.duration });
+                        pl.player = Some(player);
+                        pv.ensure_player_tick(cx);
+                    }
+                    Err(e) => {
+                        log::warn!("preview player failed to open {}: {e:#}", target_path.display());
+                        pl.started = false;
+                        pl.failed = Some(format!("{e:#}"));
                     }
                 }
-            }));
-        }
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
-    /// Keeps the video window over `bounds`; the first call starts playback.
-    fn place_video(&mut self, path: PathBuf, bounds: Bounds<Pixels>, window: &Window) {
-        if self.occluded {
+    /// Runs the frame/state polling loop for the active `rf-player` until stopped or idle.
+    fn ensure_player_tick(&mut self, cx: &mut Context<Self>) {
+        let Some(pl) = self.player.as_mut() else { return };
+        if pl._poll.is_some() {
             return;
         }
-        let r = Self::screen_rect(bounds, window);
-        let Some(owner) = Self::owner(window) else { return };
-        let Some(media) = self.real_of(&path) else { return };
-        let Some(pl) = self.player.as_mut().filter(|p| p.path == path && p.started) else { return };
-        if pl.rect == Some(r) {
-            return;
-        }
-        let first = pl.rect.is_none();
-        pl.rect = Some(r);
-        let from = pl.resume_at.take().filter(|_| first);
-        let rect = r;
-        if first {
-            rf_win::preview_host::begin_show(owner);
-        }
-        rf_win::sta::run_preview(move |_| {
-            if first {
-                rf_win::preview_host::media_play_from(owner, &media, Some(rect), from);
-            } else {
-                rf_win::preview_host::media_reposition(rect);
+        let target_path = pl.path.clone();
+        pl._poll = Some(cx.spawn(async move |this, cx| {
+            let mut idle = 0u32;
+            loop {
+                let tick_ms = this
+                    .read_with(cx, |pv, _| match pv.player.as_ref() {
+                        Some(pl) if pl.path == target_path && pl.player.is_some() => {
+                            let playing = pl.player.as_ref().is_some_and(|p| p.state().playing);
+                            if playing && pl.video {
+                                16
+                            } else if playing {
+                                100
+                            } else {
+                                120
+                            }
+                        }
+                        _ => 0,
+                    })
+                    .unwrap_or(0);
+                if tick_ms == 0 {
+                    break;
+                }
+                cx.background_executor().timer(std::time::Duration::from_millis(tick_ms)).await;
+                enum Step {
+                    Stop,
+                    Continue,
+                    Convert(std::sync::Arc<rf_player::Frame>, (u32, u32)),
+                }
+                let step = this.update(cx, |pv, cx| {
+                    let Some(pl) = pv.player.as_mut().filter(|p| p.path == target_path) else { return Step::Stop };
+                    let Some(p) = pl.player.as_ref() else { return Step::Stop };
+                    let s = p.state();
+                    let next_state = Some(rf_win::preview_host::MediaState { playing: s.playing, position: s.position, duration: s.duration });
+                    let coarse = |st: Option<rf_win::preview_host::MediaState>| st.map(|x| (x.playing, (x.position * 5.0) as i64, (x.duration * 5.0) as i64));
+                    if coarse(next_state) != coarse(pl.state) {
+                        cx.notify();
+                    }
+                    pl.state = next_state;
+                    if s.playing {
+                        idle = 0;
+                    } else {
+                        idle += 1;
+                    }
+                    if pl.video && !pl.converting && pl.target.0 >= 2 && pl.target.1 >= 2 {
+                        if let Some(frame) = p.current_frame() {
+                            if frame.pts != pl.shown_pts {
+                                pl.converting = true;
+                                return Step::Convert(frame, pl.target);
+                            }
+                        }
+                    }
+                    if !s.playing && idle >= 16 && !pl.converting {
+                        pl._poll = None;
+                        return Step::Stop;
+                    }
+                    Step::Continue
+                });
+                match step {
+                    Ok(Step::Stop) | Err(_) => break,
+                    Ok(Step::Continue) => {}
+                    Ok(Step::Convert(frame, (w, h))) => {
+                        let pts = frame.pts;
+                        let data = cx.background_spawn(async move { rf_player::to_bgra(&frame, w, h) }).await;
+                        let im = bgra_image(w, h, data);
+                        let alive = this.update(cx, |pv, cx| {
+                            let Some(pl) = pv.player.as_mut().filter(|p| p.path == target_path) else {
+                                if let Some(im) = im {
+                                    cx.drop_image(im, None);
+                                }
+                                return false;
+                            };
+                            pl.converting = false;
+                            pl.shown_pts = pts;
+                            if let Some(old) = pl.previous.take() {
+                                cx.drop_image(old, None);
+                            }
+                            pl.previous = std::mem::replace(&mut pl.image, im);
+                            cx.notify();
+                            true
+                        });
+                        if !matches!(alive, Ok(true)) {
+                            break;
+                        }
+                    }
+                }
             }
-        });
+        }));
+    }
+
+    /// Updates the video frame conversion target from the laid-out preview box bounds.
+    fn set_video_bounds(&mut self, path: PathBuf, bounds: Bounds<Pixels>, window: &Window) {
+        let Some(pl) = self.player.as_mut().filter(|p| p.path == path && p.started) else { return };
+        let aw = f32::from(bounds.size.width).max(1.0);
+        let ah = f32::from(bounds.size.height).max(1.0);
+        let (vw, vh) = pl.dims;
+        let s = (aw / vw).min(ah / vh);
+        let (dw, dh) = ((vw * s).floor().max(2.0), (vh * s).floor().max(2.0));
+        let scale = window.scale_factor();
+        let k = ((vw / (dw * scale)).min(vh / (dh * scale))).min(1.0);
+        pl.target = (((dw * scale * k) as u32).max(2), ((dh * scale * k) as u32).max(2));
+    }
+
+    /// Renders the in-window video surface for all preview layouts (right, bottom, Quick Look).
+    pub(super) fn render_video_box(&self, path: PathBuf, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let me = cx.entity().downgrade();
+        let hp = path.clone();
+        let pl = self.player.as_ref().filter(|pl| pl.path == path);
+        let frame = pl.and_then(|pl| pl.image.clone());
+        let opening = pl.is_some_and(|pl| pl.opening);
+        div()
+            .id("pv-video-surface")
+            .relative()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .bg(gpui_kit::black())
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.player_toggle(true, window, cx)))
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        let _ = me.update(cx, |pv, _| pv.set_video_bounds(hp.clone(), bounds, window));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .when_some(frame, |d, im| d.child(img(im).size_full().object_fit(ObjectFit::Contain)))
+            .when(opening, |d| d.child(Icon::new(L::LoaderCircle).size(px(28.)).text_color(p.text_secondary)))
+            .into_any_element()
     }
 
     /// Play / pause, a seek bar and the time, under the visual.
@@ -593,6 +813,8 @@ impl Preview {
         };
         let st = self.player.as_ref().and_then(|pl| pl.state).or_else(left);
         let playing = st.is_some_and(|s| s.playing);
+        let opening = self.play_wait.is_some() || self.player.as_ref().is_some_and(|pl| pl.opening);
+        let failed = self.player.as_ref().and_then(|pl| pl.failed.clone());
         let (pos, dur) = st.map_or((0.0, 0.0), |s| (s.position, s.duration));
         let frac = if dur > 0.0 { (pos / dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
         let clock = |t: f64| {
@@ -609,7 +831,7 @@ impl Preview {
             .map(|secs| secs as f64);
         let bar_cell = self.player.as_ref().map(|pl| pl.bar.clone()).unwrap_or_default();
         let bar_for_click = bar_cell.clone();
-        h_flex()
+        let bar = h_flex()
             .w_full()
             .h(px(36.))
             .gap_2()
@@ -626,8 +848,8 @@ impl Preview {
                     .bg(p.accent)
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.85))
-                    // (a member of an archive is being extracted for Play: the button waits)
-                    .child(Icon::new(if self.play_wait.is_some() { L::LoaderCircle } else if playing { L::Pause } else { L::Play }).size(px(16.)).text_color(gpui_kit::white()))
+                    // (a member of an archive is being extracted or media is opening: the button waits)
+                    .child(Icon::new(if opening { L::LoaderCircle } else if playing { L::Pause } else { L::Play }).size(px(16.)).text_color(gpui_kit::white()))
                     .on_click(cx.listener(move |this, _, window, cx| this.player_toggle(video, window, cx))),
             )
             .child(
@@ -660,12 +882,20 @@ impl Preview {
                             let Some(b) = bar_for_click.get() else { return };
                             let w = f32::from(b.size.width).max(1.0);
                             let f = ((f32::from(e.position.x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0) as f64;
-                            if this.player.as_ref().is_some_and(|pl| pl.started) {
-                                rf_win::sta::run_preview(move |_| rf_win::preview_host::media_seek(f));
-                                if let Some(st) = this.player.as_mut().and_then(|pl| pl.state.as_mut()) {
-                                    st.position = st.duration * f;
+                            if let Some(pl) = this.player.as_mut().filter(|pl| pl.started) {
+                                if let Some(player) = pl.player.as_mut() {
+                                    let dur = player.state().duration;
+                                    if dur > 0.0 {
+                                        let pos = dur * f;
+                                        player.seek(pos);
+                                        pl.shown_pts = f64::NAN;
+                                        if let Some(st) = pl.state.as_mut() {
+                                            st.position = pos;
+                                        }
+                                        this.ensure_player_tick(cx);
+                                        cx.notify();
+                                    }
                                 }
-                                cx.notify();
                             }
                         }),
                     ),
@@ -676,8 +906,17 @@ impl Preview {
                     .text_xs()
                     .text_color(p.text_secondary)
                     .child(format!("{} / {}", clock(pos), if dur > 0.0 { clock(dur) } else { known_len.map_or_else(|| "–".to_string(), clock) })),
-            )
-            .into_any_element()
+            );
+        if let Some(err) = failed {
+            v_flex()
+                .w_full()
+                .gap_1()
+                .child(bar)
+                .child(div().text_xs().text_color(p.text_tertiary).truncate().child(err))
+                .into_any_element()
+        } else {
+            bar.into_any_element()
+        }
     }
 
     /// Whether `path` should go to a Windows preview handler (Office, PDF, video, fonts…):
@@ -862,7 +1101,7 @@ impl Preview {
             if is_rich(e) && !e.is_dir() && !e.is_cloud_placeholder() && !in_archive {
                 let p = path.clone();
                 let p2 = path.clone();
-                let work = cx.background_spawn(async move { rf_win::props::media_props(&p2) });
+                let work = cx.background_spawn(async move { read_media_props(&p2) });
                 self._media_task = Some(cx.spawn(async move |this, cx| {
                     let props = work.await;
                     let _ = this.update(cx, |v, cx| {
@@ -1057,6 +1296,9 @@ fn prop_row(p: &Palette, k: &'static str, v: String) -> impl IntoElement {
 
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for img in self.pending_drops.drain(..) {
+            cx.drop_image(img, None);
+        }
         let p = Palette::for_window(window);
         let mut col = v_flex().id("preview").size_full().p_3().gap_3().overflow_y_scroll().track_scroll(&self.scroll);
         let Some((path, e)) = self.target.clone() else {
@@ -1088,24 +1330,14 @@ impl Render for Preview {
             && !self.text.as_ref().is_some_and(|(tp, _)| *tp == path)
             && !self.extra.as_ref().is_some_and(|(xp, _)| *xp == path);
         let visual_box: AnyElement = if video_on {
-            // our player draws the video here (its own window, kept over this box)
-            let me = cx.entity().downgrade();
-            let hp = path.clone();
             div()
                 .w_full()
-                .h(px(232.))
+                .map(|d| if fill { d.flex_1().min_h(px(232.)) } else { d.h(px(232.)) })
                 .flex_shrink_0()
                 .rounded(theme::RADIUS)
+                .overflow_hidden()
                 .bg(gpui_kit::black())
-                .child(
-                    canvas(
-                        move |bounds, window, cx| {
-                            let _ = me.update(cx, |pv, _| pv.place_video(hp.clone(), bounds, window));
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .size_full(),
-                )
+                .child(self.render_video_box(path.clone(), &p, cx))
                 .into_any_element()
         } else if handler {
             // a Windows preview handler draws here (in its own window, kept over this box)

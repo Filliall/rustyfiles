@@ -1956,6 +1956,13 @@ impl Settings {
             }
             self.adaptive_offered = true;
         }
+        #[cfg(target_os = "linux")]
+        if self.icon_theme == IconThemePref::Windows && self.icon_theme_pack.is_empty() {
+            if let Some(pack) = crate::icon_theme::detect_system_pack() {
+                self.icon_theme = IconThemePref::Freedesktop;
+                self.icon_theme_pack = pack;
+            }
+        }
         // The one dock switch (`dock/parts.rs`): a file with the dock on that came from before it and does not name a part cannot be
         // told from "the user chose this" (a save writes only what changed, so the old `false` defaults were often never written), and
         // nobody is given a keyboard hook or a hidden taskbar by an update: the parts it does not name are held off, the Dock page

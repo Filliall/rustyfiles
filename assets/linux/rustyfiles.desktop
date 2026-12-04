@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=RustyFiles
+GenericName=File Manager
+GenericName[pt_BR]=Gerenciador de Arquivos
+Comment=Fast native file manager written in Rust
+Comment[pt_BR]=Gerenciador de arquivos nativo e rápido escrito em Rust
+Exec=rustyfiles %U
+Icon=rustyfiles
+Terminal=false
+Categories=System;FileTools;FileManager;Utility;
+Keywords=files;folders;explorer;directory;manager;arquivos;pastas;
+MimeType=inode/directory;
+StartupNotify=true
+StartupWMClass=rustyfiles
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Name[pt_BR]=Nova Janela
+Exec=rustyfiles --new-window

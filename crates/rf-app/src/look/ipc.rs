@@ -114,10 +114,14 @@ impl ToApp {
     }
 }
 
-/// directlook.exe: bu programın yanında.
+/// `directlook` binary sitting next to the current executable.
 pub fn exe() -> Option<PathBuf> {
     let me = std::env::current_exe().ok()?;
-    let p = me.with_file_name("directlook.exe");
+    #[cfg(windows)]
+    let name = "directlook.exe";
+    #[cfg(not(windows))]
+    let name = "directlook";
+    let p = me.with_file_name(name);
     p.exists().then_some(p)
 }
 

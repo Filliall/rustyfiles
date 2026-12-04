@@ -63,6 +63,19 @@ const PAGES: [(Page, L, &str); 17] = [
     (Page::About, L::Info, "Hakkında"),
 ];
 
+/// Pages hidden on Linux because they rely on Windows-only subsystems (Dock, Desktop shell cover, Explorer benchmark).
+fn page_visible(page: Page) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        !matches!(page, Page::Dock | Page::Desktop | Page::Speed)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = page;
+        true
+    }
+}
+
 /// The pages that are experimental: marked with a small "Deneysel" pill in the page list and "(deneysel)" in their title. The mark is
 /// NOT part of the page name in [`PAGES`], so the search and the translations still know the pages as "Dock" and "Masaüstü".
 fn experimental(page: Page) -> bool {
@@ -203,6 +216,9 @@ fn matching(all: Vec<Found>, query: &str) -> Vec<Found> {
 fn collect(p: &Palette, s: &Settings, cx: &mut App) -> Vec<Found> {
     COLLECT.with(|c| *c.borrow_mut() = Some(Vec::new()));
     for (page, _, _) in PAGES {
+        if !page_visible(page) {
+            continue;
+        }
         COLLECT_AT.with(|a| a.set((page, None)));
         let _ = build_page(page, p, s, cx);
     }
@@ -805,6 +821,9 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
     // owns the lens and takes the lens out when no pane does.
     let lens = lens_owner && crate::glass::shown(crate::look::window::hwnd_of(window));
     for (i, (pg, icon, label)) in PAGES.iter().copied().enumerate() {
+        if !page_visible(pg) {
+            continue;
+        }
         let on = pg == page;
         nav = nav.child(
             h_flex()
@@ -1995,7 +2014,9 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 .children(icon_variant_dropdown(p))
                 .into_any_element(),
         )),
+        #[cfg(windows)]
         (AppearanceGroup::Theme, backdrop_card(p, s)),
+        #[cfg(windows)]
         (AppearanceGroup::Theme, card(
             p,
             L::Layers,
@@ -2069,6 +2090,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 |s, v| s.animations = v,
             ),
         )),
+        #[cfg(windows)]
         (AppearanceGroup::Window, card(
             p,
             L::Folder,
@@ -2076,6 +2098,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             None,
             sw("windows-file-explorer-theme", p, s.windows_file_explorer_theme, |s, v| s.windows_file_explorer_theme = v),
         )),
+        #[cfg(windows)]
         (AppearanceGroup::Window, card(
             p,
             L::Ruler,
@@ -2083,6 +2106,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             Some(t!("Windows Dosya Gezgini görünümünde onun ölçüleri: listede ve kenar çubuğunda 12 piksel Segoe UI (açık temada siyah), Ayrıntılar satırları 28, kenar çubuğu satırları 32 piksel")),
             sw("explorer-metrics", p, s.explorer_metrics, |s, v| s.explorer_metrics = v),
         )),
+        #[cfg(windows)]
         (AppearanceGroup::Window, card(
             p,
             L::Menu,
@@ -2090,6 +2114,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             Some(t!("Windows Dosya Gezgini görünümünde menüler Windows'un kendi menüsü boyutunda olur: daha sık satırlar ve 12 piksel yazı")),
             sw("compact-menus", p, s.compact_menus, |s, v| s.compact_menus = v),
         )),
+        #[cfg(windows)]
         (AppearanceGroup::Toolbar, card(
             p,
             L::PanelTop,
@@ -4190,6 +4215,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 window.refresh();
             }),
         ),
+        #[cfg(windows)]
         card(
             p,
             L::ExternalLink,
@@ -4262,7 +4288,11 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         out.push(card(p, L::TriangleAlert, t!("Klasörleri başka bir program açıyor"), Some(&text), take));
     }
     out.extend(archives);
+    #[cfg(not(windows))]
+    let _ = (dialogs_on, has_dll);
     // other apps' Open / Save / folder dialogs show rustyfiles (needs rustyfiles_dialog.dll)
+    #[cfg(windows)]
+    {
     out.push(card(
         p,
         L::FolderOpen,
@@ -4372,6 +4402,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             },
             cx,
         ));
+    }
     }
     out.extend([
         card(
