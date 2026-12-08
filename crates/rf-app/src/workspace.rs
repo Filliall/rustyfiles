@@ -422,6 +422,16 @@ pub fn release_drive(letter: char, cx: &mut App) {
     }
 }
 
+/// Release every open pane, preview, and thumbnail queue under a mounted Linux volume root
+/// before unmounting or safely ejecting it.
+pub fn release_path(root: &std::path::Path, cx: &mut App) {
+    let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
+    for (handle, ws) in list {
+        let Some(ws) = ws.upgrade() else { continue };
+        let _ = handle.update(cx, |_, _, cx| ws.update(cx, |w, cx| w.release_path(root, cx)));
+    }
+}
+
 /// Something was recycled: every pane showing the Recycle Bin (any tab, any window) reads it again (issue 609).
 pub(crate) fn reload_bins(cx: &mut App) {
     let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
@@ -1443,6 +1453,8 @@ impl Workspace {
         let sub = cx.subscribe_in(&tab, window, |this, emitter, ev: &FolderEvent, window, cx| match ev {
             FolderEvent::Picked(paths) => crate::picker::picked(this, paths.clone(), window, cx),
             FolderEvent::SidebarMenu(path) => this.sidebar_menu(path.clone(), window, cx),
+            FolderEvent::MountDrive(dev) => this.mount_drive(dev.clone(), true, window, cx),
+            FolderEvent::EjectDrive(root) => this.eject_drive_path(root.clone(), window, cx),
             FolderEvent::ToOtherPane(kind, paths) => {
                 if let Some(other) = this.other_pane(emitter) {
                     let dest = match other.read(cx).location() {
@@ -2056,6 +2068,26 @@ impl Workspace {
         cx.notify();
     }
 
+    fn release_path(&mut self, root: &std::path::Path, cx: &mut Context<Self>) {
+        let views: Vec<Entity<FolderView>> =
+            self.tabs.iter().flat_map(|t| std::iter::once(t.left.clone()).chain(t.right.clone())).collect();
+        let mut moved = false;
+        for v in views {
+            let here = v.read(cx).location().path().is_some_and(|p| p.starts_with(root));
+            if here {
+                v.update(cx, |v, cx| v.navigate(Location::Home, cx));
+                moved = true;
+            }
+        }
+        self.close_quick_look(cx);
+        self.preview.update(cx, |pv, cx| pv.release_path(root, cx));
+        self.images.update(cx, |c, _| c.cancel_pending());
+        if moved {
+            log::info!("{} is being unmounted; its panes went Home", root.display());
+        }
+        cx.notify();
+    }
+
     fn close_quick_look(&mut self, cx: &mut Context<Self>) {
         if let Some(ql) = self.quick_look.take() {
             // release the hosted preview window before the pane takes it back
@@ -2214,6 +2246,19 @@ impl Workspace {
     }
 
     fn navigate(&mut self, loc: Location, window: &mut Window, cx: &mut Context<Self>) {
+        if let Location::Path(ref path) = loc {
+            if let Some(dev) = self
+                .places
+                .read(cx)
+                .drives
+                .iter()
+                .find(|d| !d.mounted && d.root == *path)
+                .map(|d| d.device.clone())
+            {
+                self.mount_drive(dev, true, window, cx);
+                return;
+            }
+        }
         if matches!(loc, Location::Settings) && let Some(ix) = self.settings_tab_elsewhere(cx) {
             self.activate(ix, window, cx);
             return;
@@ -3282,8 +3327,46 @@ impl Workspace {
             return;
         }
         let me = cx.entity().downgrade();
+        let matched_drive = self.places.read(cx).drives.iter().find(|d| d.root == path).cloned();
+        if let Some(drv) = matched_drive.as_ref().filter(|d| !d.mounted) {
+            let dev_open = drv.device.clone();
+            let dev_only = drv.device.clone();
+            let dev_copy = drv.device.clone();
+            let eject_root = drv.root.clone();
+            let ejectable = matches!(drv.kind, rf_win::DriveKind::Removable | rf_win::DriveKind::Optical) || drv.external;
+            let me_open = me.clone();
+            let me_only = me.clone();
+            let me_eject = me.clone();
+            let mut items = vec![
+                Item::action(t!("Bağla ve aç"), MenuIcon::Lucide(L::FolderOpen), move |w, cx| {
+                    let dev = dev_open.clone();
+                    let _ = me_open.update(cx, |ws, cx| ws.mount_drive(dev, true, w, cx));
+                }),
+                Item::action(t!("Bağla"), MenuIcon::Lucide(L::HardDrive), move |w, cx| {
+                    let dev = dev_only.clone();
+                    let _ = me_only.update(cx, |ws, cx| ws.mount_drive(dev, false, w, cx));
+                }),
+            ];
+            if ejectable {
+                items.push(Item::Separator);
+                items.push(Item::action(t!("Güvenli çıkarma"), MenuIcon::Lucide(L::Eject), move |w, cx| {
+                    let target = eject_root.clone();
+                    let _ = me_eject.update(cx, |ws, cx| ws.eject_drive_path(target, w, cx));
+                }));
+            }
+            items.push(Item::Separator);
+            items.push(Item::action(t!("Aygıt yolunu kopyala"), MenuIcon::Lucide(L::ClipboardCopy), move |_, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(dev_copy.clone()));
+            }));
+            if cx.global::<crate::settings::Settings>().windows_file_explorer_theme {
+                crate::fluent_menu::show_context_original_icons(Menu { quick: Vec::new(), items }, at, window, cx);
+            } else {
+                crate::fluent_menu::show(Menu { quick: Vec::new(), items }, at, window, cx);
+            }
+            return;
+        }
         let is_pinned = self.current_pins(cx).contains(&path);
-        let root = path.parent().is_none();
+        let root = path.parent().is_none() || matched_drive.is_some();
         let with = |f: fn(&mut Workspace, PathBuf, &mut Window, &mut Context<Workspace>)| {
             let (me, path) = (me.clone(), path.clone());
             move |w: &mut Window, cx: &mut App| {
@@ -3308,13 +3391,31 @@ impl Workspace {
                     crate::open_main_window_in_front_at(Some(Location::Path(p)), Some(WindowBounds::Windowed(b)), cx);
                 });
             })),
+        ];
+        if let Some(drv) = matched_drive.as_ref().filter(|d| d.mounted && d.root != Path::new("/")) {
+            let ejectable = matches!(drv.kind, rf_win::DriveKind::Removable | rf_win::DriveKind::Optical) || drv.external;
+            items.push(Item::Separator);
+            items.push(Item::action(
+                t!("Bağlamayı kaldır"),
+                MenuIcon::Lucide(L::Eject),
+                with(|ws, p, w, cx| ws.unmount_drive_path(p, w, cx)),
+            ));
+            if ejectable {
+                items.push(Item::action(
+                    t!("Güvenli çıkarma"),
+                    MenuIcon::Lucide(L::Eject),
+                    with(|ws, p, w, cx| ws.eject_drive_path(p, w, cx)),
+                ));
+            }
+        }
+        items.extend([
             Item::Separator,
             if is_pinned {
                 Item::action(t!("Kenar çubuğundan kaldır"), MenuIcon::Lucide(L::PinOff), with(|ws, p, _, cx| ws.set_pinned(p, false, cx)))
             } else {
                 Item::action(t!("Kenar çubuğuna sabitle"), MenuIcon::Lucide(L::Pin), with(|ws, p, _, cx| ws.set_pinned(p, true, cx)))
             },
-        ];
+        ]);
         // a folder of the user's own in the Drives section (issue 408); a drive is there already
         if !root {
             let listed = cx.global::<crate::settings::Settings>().drive_places.contains(&path);
@@ -4536,6 +4637,95 @@ impl Workspace {
         row
     }
 
+    pub(crate) fn mount_drive(&mut self, device: String, open_after: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let places = self.places.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let dev_bg = device.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { rf_win::volume::mount_device(&dev_bg).map_err(|e| e.to_string()) })
+                .await;
+            let _ = cx.update(|window, cx| {
+                places.update(cx, |pl, cx| pl.refresh(cx));
+                match res {
+                    Ok(mountpoint) => {
+                        if open_after {
+                            let _ = this.update(cx, |ws, cx| {
+                                ws.active_tab().clone().update(cx, |v, cx| v.navigate(Location::Path(mountpoint.clone()), cx));
+                                ws.search.update(cx, |s, cx| s.set_value("", window, cx));
+                                ws.focus_active(window, cx);
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        log::warn!("mount_drive {device}: {err}");
+                        crate::prompt::notice(crate::i18n::t("Bağla"), err, window, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn unmount_drive_path(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let places = self.places.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let _ = cx.update(|_, cx| release_path(&root, cx));
+            cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
+            let target = root.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { rf_win::volume::unmount_path(&target).map_err(|e| e.to_string()) })
+                .await;
+            let _ = cx.update(|window, cx| {
+                places.update(cx, |pl, cx| pl.refresh(cx));
+                if let Err(err) = res {
+                    log::warn!("unmount {}: {err}", root.display());
+                    crate::prompt::notice(crate::i18n::t("Bağlamayı kaldır"), err, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn eject_drive_path(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let places = self.places.clone();
+        let sibling_roots: Vec<PathBuf> = {
+            let drives = &self.places.read(cx).drives;
+            let mut roots = vec![root.clone()];
+            if let Some(target_dev) = drives.iter().find(|d| d.root == root).map(|d| d.device.as_str()).filter(|s| !s.is_empty()) {
+                let prefix = target_dev.trim_end_matches(|c: char| c.is_ascii_digit());
+                for d in drives {
+                    if d.mounted && d.root != root && !d.device.is_empty() && d.device.starts_with(prefix) {
+                        roots.push(d.root.clone());
+                    }
+                }
+            }
+            roots
+        };
+        cx.spawn_in(window, async move |_, cx| {
+            let _ = cx.update(|_, cx| {
+                for r in &sibling_roots {
+                    release_path(r, cx);
+                }
+            });
+            cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
+            let target = root.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { rf_win::volume::eject_path(&target).map_err(|e| e.to_string()) })
+                .await;
+            let _ = cx.update(|window, cx| {
+                places.update(cx, |pl, cx| pl.refresh(cx));
+                if let Err(err) = res {
+                    log::warn!("eject {}: {err}", root.display());
+                    crate::prompt::notice(crate::i18n::t("Güvenle çıkar"), err, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The eject button of a drive's row: removed the way Explorer removes it (the shell's verb, on the shell thread); a drive that
     /// is still there afterwards has files open on it, and is told so. The sidebar reads the drives again either way.
     pub(crate) fn eject_drive(&mut self, letter: char, window: &mut Window, cx: &mut Context<Self>) {
@@ -4664,19 +4854,23 @@ impl Workspace {
         let pin_at_edge = pin_target.is_some();
         let pin_label = label.clone();
         let pin_id = id.clone();
-        // a USB stick's or a disc's row: "Güvenle çıkar" at its end, as in Explorer's navigation pane
-        let eject_letter = if rail {
+        // A mounted USB/external/optical drive gets an Eject button; an unmounted block device gets a quick Mount button.
+        let drive_action: Option<(bool, PathBuf, String)> = if rail {
             None
         } else {
             target.path().and_then(|path| {
-                self.places
-                    .read(cx)
-                    .drives
-                    .iter()
-                    .find(|d| d.root == path && (matches!(d.kind, rf_win::DriveKind::Removable | rf_win::DriveKind::Optical) || d.external))
-                    .map(|d| d.letter)
+                self.places.read(cx).drives.iter().find(|d| d.root == path).and_then(|d| {
+                    if !d.mounted {
+                        Some((false, d.root.clone(), d.device.clone()))
+                    } else if matches!(d.kind, rf_win::DriveKind::Removable | rf_win::DriveKind::Optical) || d.external {
+                        Some((true, d.root.clone(), d.device.clone()))
+                    } else {
+                        None
+                    }
+                })
             })
         };
+        let has_drive_btn = drive_action.is_some();
         let eject_id = id.clone();
         let eject_hover = p.pressed;
         let windows_home = windows_theme && matches!(&target, Location::Home);
@@ -4778,8 +4972,8 @@ impl Workspace {
                     v_flex()
                         .flex_1()
                         .overflow_hidden()
-                        // (room for the eject button, which stands over the name's line so the drive's bar keeps its full width)
-                        .child(div().whitespace_nowrap().overflow_hidden().text_ellipsis().when(eject_letter.is_some(), |d| d.pr(px(22.))).child(label))
+                        // (room for the eject/mount button, which stands over the name's line so the drive's bar keeps its full width)
+                        .child(div().whitespace_nowrap().overflow_hidden().text_ellipsis().when(has_drive_btn, |d| d.pr(px(22.))).child(label))
                         .children(extra),
                 )
             })
@@ -4806,10 +5000,13 @@ impl Workspace {
                         ),
                 )
             })
-            .when_some(eject_letter, |d, letter| {
+            .when_some(drive_action, |d, (is_mounted, target_root, dev_path)| {
+                let tip_key: &'static str = if is_mounted { "Güvenle çıkar" } else { "Bağla" };
+                let btn_icon = if is_mounted { L::Eject } else { L::FolderOpen };
+                let btn_color = if is_mounted { p.text_tertiary } else { p.accent };
                 d.child(
                     div()
-                        .id((eject_id.clone(), "eject"))
+                        .id((eject_id.clone(), if is_mounted { "eject" } else { "mount" }))
                         .absolute()
                         .right(px(if windows_theme { 8. } else { 6. }))
                         .top(px(4.))
@@ -4819,12 +5016,16 @@ impl Workspace {
                         .justify_center()
                         .rounded(theme::RADIUS_SM)
                         .hover(move |s| s.bg(eject_hover))
-                        .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(crate::i18n::t("Güvenle çıkar")).build(w, cx))
+                        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(crate::i18n::t(tip_key)).build(w, cx))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.eject_drive(letter, window, cx);
+                            if is_mounted {
+                                this.eject_drive_path(target_root.clone(), window, cx);
+                            } else {
+                                this.mount_drive(dev_path.clone(), true, window, cx);
+                            }
                         }))
-                        .child(Icon::new(L::Eject).size(px(14.)).text_color(p.text_tertiary)),
+                        .child(Icon::new(btn_icon).size(px(14.)).text_color(btn_color)),
                 )
             })
             .on_click(cx.listener(move |this, _, window, cx| this.navigate(target.clone(), window, cx)))
@@ -5169,35 +5370,56 @@ impl Workspace {
         let space_numbers = cx.global::<crate::settings::Settings>().sidebar_drive_space;
         for (i, d) in drives.into_iter().enumerate() {
             let loc = Location::Path(d.root.clone());
-            let active = cur == loc;
+            let active = d.mounted && cur == loc;
             let frac = d.used_fraction();
-            let bar = (d.total > 0).then(|| {
-                let line = div()
-                    .mt(px(5.))
-                    .h(px(2.))
-                    .w_full()
-                    .rounded_full()
-                    .bg(p.pressed)
-                    .child(div().h_full().rounded_full().bg(if frac > 0.9 { p.danger } else { p.accent }).w(relative(frac)));
-                if !space_numbers {
-                    return line.into_any_element();
-                }
-                // (issue 167: "together with the visual size and usage bars, also numbers (example "238/500 GB")")
-                v_flex()
-                    .w_full()
-                    .child(line)
-                    .child(div().mt(px(2.)).text_xs().text_color(p.text_tertiary).whitespace_nowrap().child(drive_space_text(d.total, d.free)))
-                    .into_any_element()
-            });
+            let extra = if !d.mounted {
+                let fs_tag = if !d.fs.is_empty() { format!(" · {}", d.fs.to_ascii_uppercase()) } else { String::new() };
+                let sub = if d.total > 0 {
+                    format!("{}{} · {}", format::size(d.total), fs_tag, t!("Bağlı değil"))
+                } else {
+                    t!("Bağlı değil").to_string()
+                };
+                Some(
+                    div()
+                        .mt(px(1.))
+                        .text_xs()
+                        .text_color(p.text_tertiary)
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(sub)
+                        .into_any_element(),
+                )
+            } else {
+                (d.total > 0).then(|| {
+                    let line = div()
+                        .mt(px(5.))
+                        .h(px(2.))
+                        .w_full()
+                        .rounded_full()
+                        .bg(p.pressed)
+                        .child(div().h_full().rounded_full().bg(if frac > 0.9 { p.danger } else { p.accent }).w(relative(frac)));
+                    if !space_numbers {
+                        return line.into_any_element();
+                    }
+                    // (issue 167: "together with the visual size and usage bars, also numbers (example "238/500 GB")")
+                    v_flex()
+                        .w_full()
+                        .child(line)
+                        .child(div().mt(px(2.)).text_xs().text_color(p.text_tertiary).whitespace_nowrap().child(drive_space_text(d.total, d.free)))
+                        .into_any_element()
+                })
+            };
+            let icon_color = if d.mounted { p.text_secondary } else { p.text_tertiary };
             col = col.child(self.sidebar_item(
                 ("sb-drive", i).into(),
                 places::drive_icon(&d),
-                p.text_secondary,
+                icon_color,
                 crate::places::drive_name(&d),
                 loc,
                 active,
                 false,
-                bar,
+                extra,
                 p,
                 cx,
                 places::drive_icon_names(d.kind),

@@ -132,7 +132,7 @@ pub enum TreeEvent {
     /// Escape, Tab: give the focus back to the file list.
     Leave,
     /// The eject button of a USB stick's or a disc's root row: remove that drive safely.
-    Eject(char),
+    Eject(PathBuf),
 }
 
 enum Msg {
@@ -782,7 +782,19 @@ impl SidebarTree {
         // the open folder's branch is closed (or it is not listed): the closest open folder above it carries a quieter mark
         let covers = !selected && mark == Some((ix, false));
         let cursor = info.cursor && focused;
-        let (expanded, can_expand, root, hidden, slow) = (info.expanded, info.can_expand, info.root, info.hidden, info.slow);
+        let (expanded, mut can_expand, root, hidden, slow) = (info.expanded, info.can_expand, info.root, info.hidden, info.slow);
+        let drive_info = root.and_then(|_| {
+            self.places
+                .read(cx)
+                .drives
+                .iter()
+                .find(|d| d.root == info.path)
+                .map(|d| (d.mounted, matches!(d.kind, DriveKind::Removable | DriveKind::Optical) || d.external))
+        });
+        let unmounted_drive = drive_info.is_some_and(|(mounted, _)| !mounted);
+        if unmounted_drive {
+            can_expand = false;
+        }
         let freedesktop = matches!(crate::settings::icon_theme(), crate::settings::IconThemePref::Freedesktop);
         let req_px = crate::image_cache::ICON_PX;
         let (dir, name) = (info.path.parent().unwrap_or_else(|| std::path::Path::new("")), info.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
@@ -840,9 +852,9 @@ impl SidebarTree {
         let (drop_bg, drop_border) = (p.selection, p.accent);
         let full_name = deep.then(|| SharedString::from(crate::rtl::display_text(&info.label)));
         // a USB stick's or a disc's root: "Güvenle çıkar" at the row's end, as in Explorer's navigation pane
-        let eject_letter = matches!(root, Some(RootKind::Removable | RootKind::Optical | RootKind::External))
-            .then(|| info.path.to_str().and_then(|s| s.chars().next()).filter(|c| c.is_ascii_alphabetic()))
-            .flatten();
+        let eject_path = drive_info
+            .filter(|(mounted, ejectable)| *mounted && *ejectable)
+            .map(|_| info.path.to_path_buf());
         let eject_hover = p.pressed;
         h_flex()
             .id(("tree-row", id as usize))
@@ -911,7 +923,7 @@ impl SidebarTree {
                     .when(hidden, |d| d.opacity(0.7))
                     .child(crate::rtl::display_text(&info.label)),
             )
-            .when_some(eject_letter, |d, letter| {
+            .when_some(eject_path, |d, eject_target| {
                 d.child(
                     div()
                         .id(("tree-eject", id as usize))
@@ -925,7 +937,7 @@ impl SidebarTree {
                         .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(crate::i18n::t("Güvenle çıkar")).build(w, cx))
                         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
-                            cx.emit(TreeEvent::Eject(letter));
+                            cx.emit(TreeEvent::Eject(eject_target.clone()));
                         }))
                         .child(Icon::new(L::Eject).size(px(14.)).text_color(p.text_tertiary)),
                 )
@@ -1105,10 +1117,18 @@ impl Workspace {
         match ev {
             // not `navigate`: that gives the focus to the file list, and the tree keeps it like Explorer's navigation pane does
             TreeEvent::Navigate(path) => {
+                if let Some(dev) = self.places.read(cx).drives.iter().find(|d| !d.mounted && d.root == *path).map(|d| d.device.clone()) {
+                    self.mount_drive(dev, true, window, cx);
+                    return;
+                }
                 self.active_tab().clone().update(cx, |v, cx| v.navigate(Location::Path(path.clone()), cx));
                 self.search.update(cx, |s, cx| s.set_value("", window, cx));
             }
             TreeEvent::OpenTab(path) => {
+                if let Some(dev) = self.places.read(cx).drives.iter().find(|d| !d.mounted && d.root == *path).map(|d| d.device.clone()) {
+                    self.mount_drive(dev, true, window, cx);
+                    return;
+                }
                 let keep = self.active;
                 self.open_tab(Location::Path(path.clone()), window, cx);
                 self.activate(keep, window, cx);
@@ -1120,7 +1140,7 @@ impl Workspace {
                 self.focus_active(window, cx);
                 self.active_tab().clone().update(cx, |v, cx| v.keyboard_entered(cx));
             }
-            TreeEvent::Eject(letter) => self.eject_drive(*letter, window, cx),
+            TreeEvent::Eject(path) => self.eject_drive_path(path.clone(), window, cx),
         }
     }
 

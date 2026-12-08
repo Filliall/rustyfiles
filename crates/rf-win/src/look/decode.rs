@@ -427,6 +427,11 @@ pub fn decode_full(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
     decode_full_with_orientation(path, max_side, None, Some(crate::thumbs::Kind::Thumbnail))
 }
 
+/// Decodes directly without recursing back into `crate::thumbs::get_image`.
+pub fn decode_direct(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
+    decode_full_with_orientation(path, max_side, None, None)
+}
+
 pub fn decode_picture(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
     decode_full_with_orientation(path, max_side, None, Some(crate::thumbs::Kind::ThumbnailOnly))
 }
@@ -516,13 +521,21 @@ fn decode_full_with_orientation(
             return Ok(d);
         }
     }
-    let Some(kind) = shell_fallback else {
+    #[cfg(not(windows))]
+    {
+        let _ = shell_fallback;
         return Err(anyhow!("no decodable detail image"));
-    };
-    let t = crate::thumbs::get_image(path, max_side.min(1024), kind)?;
-    let (width, height) = (t.width, t.height);
-    let source = if matches!(kind, crate::thumbs::Kind::ThumbnailOnly) { DecodedSource::ShellThumbnail } else { DecodedSource::ShellImage };
-    Ok(Decoded { source, frames: vec![(t, 0)], orientation: 1, exif: Vec::new(), width, height })
+    }
+    #[cfg(windows)]
+    {
+        let Some(kind) = shell_fallback else {
+            return Err(anyhow!("no decodable detail image"));
+        };
+        let t = crate::thumbs::get_image(path, max_side.min(1024), kind)?;
+        let (width, height) = (t.width, t.height);
+        let source = if matches!(kind, crate::thumbs::Kind::ThumbnailOnly) { DecodedSource::ShellThumbnail } else { DecodedSource::ShellImage };
+        Ok(Decoded { source, frames: vec![(t, 0)], orientation: 1, exif: Vec::new(), width, height })
+    }
 }
 
 #[cfg(test)]

@@ -448,7 +448,7 @@ impl Places {
         cx.spawn(async move |this, cx| {
             let mut mask = rf_win::drives::drive_mask();
             loop {
-                cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
                 let now = rf_win::drives::drive_mask();
                 if now != mask {
                     mask = now;
@@ -633,15 +633,16 @@ impl Places {
                 // A drive that is gone from the system (unplugged, ejected elsewhere) takes the panes on it Home, as our own eject does
                 // (issue 764: Explorer closes such tabs; going Home keeps the window's tabs as they were). A drive only hidden from the
                 // list is still there and is left alone.
-                let gone: Vec<char> = p
+                let gone_paths: Vec<PathBuf> = p
                     .drives
                     .iter()
-                    .map(|d| d.letter)
-                    .filter(|l| !drives.iter().any(|d| d.letter == *l) && !rf_win::drives::letter_present(*l))
+                    .filter(|d| d.mounted && d.root != std::path::Path::new("/"))
+                    .filter(|old| !drives.iter().any(|cur| cur.mounted && cur.root == old.root))
+                    .map(|d| d.root.clone())
                     .collect();
-                for letter in gone {
-                    log::info!("places: {letter}: is gone; panes on it go Home");
-                    crate::workspace::release_drive(letter, cx);
+                for root in gone_paths {
+                    log::info!("places: {} is gone; panes on it go Home", root.display());
+                    crate::workspace::release_path(&root, cx);
                 }
                 p.pinned = pinned;
                 p.drives = drives;
@@ -687,6 +688,7 @@ pub fn drive_icon(d: &Drive) -> L {
         DriveKind::Removable => L::Usb,
         DriveKind::Network => L::Network,
         DriveKind::Optical => L::Disc3,
+        _ if d.external => L::Usb,
         _ => L::HardDrive,
     }
 }

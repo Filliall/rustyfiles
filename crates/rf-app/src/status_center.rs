@@ -1505,7 +1505,52 @@ fn short_name(name: &str, most: usize) -> String {
     chars[..head].iter().chain(std::iter::once(&'…')).chain(chars[chars.len() - tail..].iter()).collect()
 }
 
+static DELETING_PATHS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+/// Returns true if `path` (or any ancestor directory of `path`) is currently being deleted.
+pub fn is_deleting(path: &std::path::Path) -> bool {
+    let guard = DELETING_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_empty() {
+        return false;
+    }
+    guard.iter().any(|active| path == active || path.starts_with(active))
+}
+
+struct DeletingGuard(Vec<std::path::PathBuf>);
+
+impl Drop for DeletingGuard {
+    fn drop(&mut self) {
+        let mut guard = DELETING_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+        for p in &self.0 {
+            guard.remove(p);
+        }
+    }
+}
+
 pub fn delete_ex(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, record: bool) {
+    // Deduplicate and reject paths already in-flight so a file can never be deleted twice concurrently.
+    let paths: Vec<std::path::PathBuf> = {
+        let mut guard = DELETING_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut unique = Vec::with_capacity(paths.len());
+        for p in paths {
+            if guard.iter().any(|active| p == *active || p.starts_with(active)) {
+                continue;
+            }
+            if unique.iter().any(|seen: &std::path::PathBuf| p == *seen) {
+                continue;
+            }
+            guard.insert(p.clone());
+            unique.push(p);
+        }
+        unique
+    };
+    if paths.is_empty() {
+        log::info!("status_center: ignored duplicate delete for paths already in progress");
+        return;
+    }
+    let deleting_guard = DeletingGuard(paths.clone());
+
     // a pinned folder that is deleted leaves the sidebar (its question was answered before this)
     for p in &paths {
         crate::places::pins_follow(cx, p, None);
@@ -1528,15 +1573,14 @@ pub fn delete_ex(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, 
         }
     });
     let id = start_with_id(cx, title, move |t| {
+        let _guard = deleting_guard;
         noted.note_delete(&paths);
-        // permanent: our parallel delete (the shell takes what it can't); recycle bin: the shell
+        // On Linux, both fastrecycle and fileops::delete_tracked(false) use FreeDesktop Trash;
+        // never re-run a failed recycle a second time!
         let r = if permanent && fast {
             rf_win::fastdelete::delete_permanent(&paths, t.clone(), rf_win::fastdelete::threads_for(&paths))
         } else if !permanent && fast_bin {
-            // the Recycle Bin by renaming where that is sure (rf_win::fastrecycle: 20,000 files in a moment instead of ~47 s); the
-            // rest, and every case it is not sure of, through Windows' engine as before
-            let rest = rf_win::fastrecycle::recycle(&paths, &t);
-            if rest.is_empty() { Ok(true) } else { fileops::delete_tracked(&rest, false, t.clone()) }
+            fileops::delete_tracked(&paths, false, t.clone())
         } else {
             fileops::delete_tracked(&paths, permanent, t.clone())
         };

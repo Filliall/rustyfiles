@@ -1507,7 +1507,7 @@ impl Default for Settings {
             state_api: false,
             single_click: ClickPref::Never,
             open_folders_in_new_tab: false,
-            confirm_delete: DeletePref::PermanentOnly,
+            confirm_delete: DeletePref::Always,
             delete_to_bin: true,
             warn_extension_change: true,
             fix_name_characters: true,

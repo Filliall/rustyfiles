@@ -436,6 +436,14 @@ impl Preview {
         }
     }
 
+    pub fn release_path(&mut self, root: &std::path::Path, cx: &mut Context<Self>) {
+        if self.target.as_ref().is_some_and(|(p, _)| p.starts_with(root)) {
+            self.hide_host();
+            self.set_target(None, cx);
+            cx.notify();
+        }
+    }
+
     fn hide_host(&mut self) {
         if self.host.take().is_some() {
             rf_win::preview_host::detach_for_hide();

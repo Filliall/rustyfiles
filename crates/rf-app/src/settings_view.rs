@@ -566,7 +566,7 @@ fn detected_disks() -> Vec<(String, String, rf_win::drives::DiskKind)> {
     }
     let list: Vec<(String, String, rf_win::drives::DiskKind)> = rf_win::drives::list_drives()
         .into_iter()
-        .filter(|d| matches!(d.kind, rf_win::drives::DriveKind::Fixed | rf_win::drives::DriveKind::Removable))
+        .filter(|d| d.mounted && matches!(d.kind, rf_win::drives::DriveKind::Fixed | rf_win::drives::DriveKind::Removable))
         .map(|d| {
             let info = rf_win::drives::disk_info(&d.root);
             let name = info.model.clone().unwrap_or_else(|| d.label.clone());

@@ -62,6 +62,116 @@ fn system_accent() -> Option<rf_win::accent::AccentPalette> {
     }
 }
 
+/// On Linux X11, GPUI's `window.appearance()` does not read KDE's `kdeglobals` or GTK's
+/// `settings.ini`, so it reports Light even when Plasma/Neuro-Grid is in dark mode.
+/// Probe `kdeglobals` (`[Colors:Window] BackgroundNormal` / `ColorScheme`) and GTK3
+/// `settings.ini` with a short TTL cache so X11 follows the desktop dark mode automatically.
+#[cfg(target_os = "linux")]
+fn linux_desktop_prefers_dark() -> bool {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    static CACHE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    if let Ok(guard) = CACHE.lock() {
+        if let Some((ts, val)) = *guard {
+            if ts.elapsed() < Duration::from_secs(2) {
+                return val;
+            }
+        }
+    }
+
+    let dark = probe_linux_dark_theme();
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((Instant::now(), dark));
+    }
+    dark
+}
+
+#[cfg(target_os = "linux")]
+fn probe_linux_dark_theme() -> bool {
+    let mut kde_paths: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        if !xdg.is_empty() {
+            kde_paths.push(std::path::PathBuf::from(xdg).join("kdeglobals"));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            kde_paths.push(std::path::PathBuf::from(&home).join(".config/kdeglobals"));
+        }
+    }
+    kde_paths.push(std::path::PathBuf::from("/etc/xdg/kdeglobals"));
+
+    for path in &kde_paths {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            let mut section = "";
+            let mut scheme_hint: Option<bool> = None;
+            for raw in text.lines() {
+                let line = raw.trim();
+                if line.starts_with('[') && line.ends_with(']') {
+                    section = &line[1..line.len() - 1];
+                    continue;
+                }
+                if section == "Colors:Window" {
+                    if let Some(val) = line.strip_prefix("BackgroundNormal=") {
+                        let nums: Vec<u32> = val
+                            .split(',')
+                            .filter_map(|s| s.trim().parse::<u32>().ok())
+                            .collect();
+                        if nums.len() >= 3 {
+                            let luma = (299 * nums[0] + 587 * nums[1] + 114 * nums[2]) / 1000;
+                            return luma < 128;
+                        }
+                    }
+                } else if section == "General" {
+                    if let Some(val) = line.strip_prefix("ColorScheme=") {
+                        let low = val.trim().to_ascii_lowercase();
+                        if low.contains("dark") || low.contains("neuro-grid") || low.contains("neurogrid") {
+                            scheme_hint = Some(true);
+                        } else if low.contains("light") {
+                            scheme_hint = Some(false);
+                        }
+                    }
+                }
+            }
+            if let Some(hint) = scheme_hint {
+                return hint;
+            }
+        }
+    }
+
+    let mut gtk_paths: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            gtk_paths.push(std::path::PathBuf::from(&home).join(".config/gtk-3.0/settings.ini"));
+            gtk_paths.push(std::path::PathBuf::from(&home).join(".config/gtk-4.0/settings.ini"));
+        }
+    }
+    gtk_paths.push(std::path::PathBuf::from("/etc/gtk-3.0/settings.ini"));
+    gtk_paths.push(std::path::PathBuf::from("/etc/gtk-4.0/settings.ini"));
+
+    for path in &gtk_paths {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            for raw in text.lines() {
+                let line = raw.trim();
+                if let Some(val) = line.strip_prefix("gtk-application-prefer-dark-theme=") {
+                    let v = val.trim().to_ascii_lowercase();
+                    if v == "1" || v == "true" {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+fn linux_desktop_prefers_dark() -> bool {
+    false
+}
+
 impl Palette {
     // Fluent (Windows 11) values: chrome is Mica, content sits on one translucent layer,
     // selection is a quiet neutral fill plus an accent pill (see `selection_pill`), and the
@@ -178,6 +288,7 @@ impl Palette {
             crate::settings::ThemePref::Black => Self::black(),
             crate::settings::ThemePref::System => match window.appearance() {
                 WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
+                _ if linux_desktop_prefers_dark() => Self::dark(),
                 _ => Self::light(),
             },
         };

@@ -2504,4 +2504,10 @@ pub const EN: &[(&str, &str)] = &[
     ("Yerel diskler", "Local disks"),
     ("Çıkarılabilir sürücüler", "Removable drives"),
     ("Ağ sürücüleri", "Network drives"),
+    ("Bağla ve aç", "Mount and open"),
+    ("Bağlamayı kaldır", "Unmount"),
+    ("Bağlı değil", "Not mounted"),
+    ("Bağlamak için tıklayın", "Click to mount"),
+    ("Aygıt yolunu kopyala", "Copy device path"),
+    ("Güvenli çıkarma", "Safely eject"),
 ];

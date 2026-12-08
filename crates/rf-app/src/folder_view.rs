@@ -355,6 +355,10 @@ pub enum FolderEvent {
     OpenInFrontTab(Location),
     /// Open the workspace's sidebar context menu for a Home drive card.
     SidebarMenu(PathBuf),
+    /// Mount an unmounted block device (e.g. `/dev/sdd1`) and open its mountpoint.
+    MountDrive(String),
+    /// Safely eject a mounted removable/external drive from Home.
+    EjectDrive(PathBuf),
     BulkRename(Vec<PathBuf>),
     AddToShelf(Vec<PathBuf>),
     /// Dual pane: copy/move the items into the other pane's folder.
@@ -5264,7 +5268,7 @@ impl FolderView {
             .read(cx)
             .drives
             .iter()
-            .filter(|d| matches!(d.kind, DriveKind::Removable | DriveKind::Network))
+            .filter(|d| d.mounted && (matches!(d.kind, DriveKind::Removable | DriveKind::Network) || d.external))
             .map(|d| (d.root.clone(), places::drive_name(d), places::drive_icon(d)))
             .collect()
     }
@@ -7075,21 +7079,35 @@ impl FolderView {
                 match d.kind {
                     rf_win::DriveKind::Removable | rf_win::DriveKind::Optical => 1,
                     rf_win::DriveKind::Network => 2,
+                    _ if d.external => 1,
                     _ => 0,
                 }
             };
             let root = d.root.clone();
             let usage_root = d.root.clone();
-            let shell_icon = if windows_file_explorer_theme {
+            let eject_root = d.root.clone();
+            let mount_dev = d.device.clone();
+            let mounted = d.mounted;
+            let can_eject = mounted && (matches!(d.kind, rf_win::DriveKind::Removable | rf_win::DriveKind::Optical) || d.external);
+            let shell_icon = if windows_file_explorer_theme && mounted {
                 self.images.update(cx, |images, cx| {
                     images.shell_icon_ui(&root.to_string_lossy(), 28, cx)
                 })
             } else {
                 None
             };
-            let frac = d.used_fraction();
+            let frac = if mounted { d.used_fraction() } else { 0.0 };
             let bar_color = if frac > 0.9 { p.danger } else { p.accent };
             let menu_root = root.clone();
+            let fs_tag = if !d.fs.is_empty() { d.fs.to_ascii_uppercase() } else { String::new() };
+            let unmounted_info = if d.total > 0 && !fs_tag.is_empty() {
+                format!("{} · {} · {}", format::size(d.total), fs_tag, t!("Bağlamak için tıklayın"))
+            } else if d.total > 0 {
+                format!("{} · {}", format::size(d.total), t!("Bağlamak için tıklayın"))
+            } else {
+                t!("Bağlamak için tıklayın").to_string()
+            };
+            let icon_tint = (!windows_file_explorer_theme).then_some(if mounted { p.text_secondary } else { p.text_tertiary });
             drive_cards[slot].push(
                 card(("drive", i).into())
                     .min_w_0()
@@ -7097,7 +7115,7 @@ impl FolderView {
                         h_flex()
                             .gap_3()
                             .items_center()
-                            .child(home_icon(pack_icon(cx, places::drive_icon_names(d.kind), 28.).or(shell_icon), places::drive_icon(&d), 28., (!windows_file_explorer_theme).then_some(p.text_secondary)))
+                            .child(home_icon(pack_icon(cx, places::drive_icon_names(d.kind), 28.).or(shell_icon), places::drive_icon(&d), 28., icon_tint))
                             .child(
                                 // (min_w_0 and the ellipsis: a long network drive name (a share name with its server) pushed
                                 // the bar and the usage button out of the card)
@@ -7116,6 +7134,7 @@ impl FolderView {
                                             .overflow_hidden()
                                             .text_ellipsis()
                                             .whitespace_nowrap()
+                                            .when(!mounted, |el| el.text_color(p.text_secondary))
                                             .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
                                             .child(full)
                                     })
@@ -7125,7 +7144,7 @@ impl FolderView {
                                             .w_full()
                                             .rounded_full()
                                             .bg(p.pressed)
-                                            .child(div().h_full().rounded_full().bg(bar_color).w(relative(frac))),
+                                            .when(mounted, |el| el.child(div().h_full().rounded_full().bg(bar_color).w(relative(frac)))),
                                     )
                                     // free of total, and how full in per cent at the right (a Discord request: the card had room for it)
                                     .child(
@@ -7136,31 +7155,84 @@ impl FolderView {
                                             .overflow_hidden()
                                             .whitespace_nowrap()
                                             .text_xs()
-                                            .text_color(p.text_secondary)
-                                            .child(div().min_w_0().overflow_hidden().text_ellipsis().child(if d.total > 0 { format!("{} {} / {}", format::size(d.free), t!("boş"), format::size(d.total)) } else { String::new() }))
-                                            .when(d.total > 0, |r| r.child(div().flex_shrink_0().child(format!("{}%", (frac * 100.).round() as u32)))),
+                                            .text_color(if mounted { p.text_secondary } else { p.text_tertiary })
+                                            .child(div().min_w_0().overflow_hidden().text_ellipsis().child(if !mounted {
+                                                unmounted_info
+                                            } else if d.total > 0 {
+                                                format!("{} {} / {}", format::size(d.free), t!("boş"), format::size(d.total))
+                                            } else {
+                                                String::new()
+                                            }))
+                                            .when(mounted && d.total > 0, |r| r.child(div().flex_shrink_0().child(format!("{}%", (frac * 100.).round() as u32)))),
                                     ),
                             )
-                            // where the space goes, as its own tab (the card itself opens the drive)
-                            .child(
-                                div()
-                                    .id(("drive-usage", i))
-                                    .size(px(28.))
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(theme::RADIUS_SM)
-                                    .hover(|s| s.bg(p.hover))
-                                    .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Disk kullanımını göster")).build(w, cx))
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.stop_propagation();
-                                        cx.emit(FolderEvent::OpenInNewTab(Location::DiskUsage(usage_root.clone())))
-                                    }))
-                                    .child(Icon::new(L::ChartPie).size(px(16.)).text_color(p.text_secondary)),
-                            ),
+                            // Action button(s): Mount for unmounted drives, Disk Usage + optional Eject for mounted drives
+                            .when(!mounted, |row| {
+                                let dev_btn = mount_dev.clone();
+                                row.child(
+                                    div()
+                                        .id(("drive-mount", i))
+                                        .size(px(28.))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(theme::RADIUS_SM)
+                                        .hover(|s| s.bg(p.hover))
+                                        .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Bağla")).build(w, cx))
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.stop_propagation();
+                                            cx.emit(FolderEvent::MountDrive(dev_btn.clone()));
+                                        }))
+                                        .child(Icon::new(L::FolderOpen).size(px(16.)).text_color(p.accent)),
+                                )
+                            })
+                            .when(mounted, |row| {
+                                row.child(
+                                    div()
+                                        .id(("drive-usage", i))
+                                        .size(px(28.))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(theme::RADIUS_SM)
+                                        .hover(|s| s.bg(p.hover))
+                                        .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Disk kullanımını göster")).build(w, cx))
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.stop_propagation();
+                                            cx.emit(FolderEvent::OpenInNewTab(Location::DiskUsage(usage_root.clone())))
+                                        }))
+                                        .child(Icon::new(L::ChartPie).size(px(16.)).text_color(p.text_secondary)),
+                                )
+                                .when(can_eject, |r| {
+                                    r.child(
+                                        div()
+                                            .id(("drive-eject", i))
+                                            .size(px(28.))
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(theme::RADIUS_SM)
+                                            .hover(|s| s.bg(p.hover))
+                                            .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Güvenle çıkar")).build(w, cx))
+                                            .on_click(cx.listener(move |_, _, _, cx| {
+                                                cx.stop_propagation();
+                                                cx.emit(FolderEvent::EjectDrive(eject_root.clone()));
+                                            }))
+                                            .child(Icon::new(L::Eject).size(px(16.)).text_color(p.text_secondary)),
+                                    )
+                                })
+                            }),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(Location::Path(root.clone()), cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if mounted {
+                            this.navigate(Location::Path(root.clone()), cx);
+                        } else {
+                            cx.emit(FolderEvent::MountDrive(mount_dev.clone()));
+                        }
+                    }))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |_, _: &MouseDownEvent, _, cx| {

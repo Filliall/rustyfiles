@@ -24,6 +24,8 @@ pub struct Drive {
     pub free: u64,
     pub fs: String,
     pub external: bool,
+    pub device: String,
+    pub mounted: bool,
 }
 
 impl Drive {
@@ -107,7 +109,7 @@ fn statvfs_space(path: &Path) -> (u64, u64) {
     (total, free)
 }
 
-fn base_block_dev(dev: &str) -> Option<String> {
+pub(crate) fn base_block_dev(dev: &str) -> Option<String> {
     let name = dev.strip_prefix("/dev/")?;
     if name.starts_with("nvme") {
         let base = name.split('p').next()?;
@@ -121,7 +123,7 @@ fn base_block_dev(dev: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-fn is_dev_removable_or_usb(dev: &str) -> (bool, bool) {
+pub(crate) fn is_dev_removable_or_usb(dev: &str) -> (bool, bool) {
     let Some(base) = base_block_dev(dev) else { return (false, false) };
     let rem = std::fs::read_to_string(format!("/sys/block/{base}/removable"))
         .ok()
@@ -130,6 +132,189 @@ fn is_dev_removable_or_usb(dev: &str) -> (bool, bool) {
         .ok()
         .is_some_and(|p| p.to_string_lossy().contains("/usb"));
     (rem, usb)
+}
+
+fn canonical_dev(dev: &str) -> String {
+    if !dev.starts_with("/dev/") {
+        return dev.to_string();
+    }
+    std::fs::canonicalize(dev)
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| dev.to_string())
+}
+
+fn format_short_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    const TB: f64 = GB * 1024.0;
+    let b = bytes as f64;
+    if b >= TB {
+        format!("{:.1} TB", b / TB)
+    } else if b >= GB {
+        format!("{:.1} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.0} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn is_mountable_fs(fs: &str) -> bool {
+    matches!(
+        fs.to_ascii_lowercase().as_str(),
+        "vfat"
+            | "fat"
+            | "fat32"
+            | "fat16"
+            | "exfat"
+            | "ntfs"
+            | "ntfs3"
+            | "ext4"
+            | "ext3"
+            | "ext2"
+            | "btrfs"
+            | "xfs"
+            | "f2fs"
+            | "jfs"
+            | "reiserfs"
+            | "iso9660"
+            | "udf"
+            | "hfs"
+            | "hfsplus"
+            | "apfs"
+    )
+}
+
+fn is_hidden_system_partition(label: Option<&str>, parttypename: Option<&str>) -> bool {
+    if let Some(lbl) = label {
+        if lbl.eq_ignore_ascii_case("VTOYEFI") {
+            return true;
+        }
+    }
+    if let Some(pt) = parttypename {
+        let low = pt.to_ascii_lowercase();
+        if low.contains("efi")
+            || low.contains("microsoft reserved")
+            || low.contains("bios boot")
+            || low.contains("recovery")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[derive(Debug, Clone)]
+struct FlatBlock {
+    name: String,
+    path: String,
+    size: u64,
+    fstype: Option<String>,
+    label: Option<String>,
+    mountpoint: Option<String>,
+    dev_type: String,
+    parttypename: Option<String>,
+    rm: bool,
+    external: bool,
+    has_children: bool,
+}
+
+fn json_u64(v: Option<&serde_json::Value>) -> u64 {
+    match v {
+        Some(serde_json::Value::Number(n)) => n.as_u64().unwrap_or(0),
+        Some(serde_json::Value::String(s)) => s.trim().parse::<u64>().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn json_bool(v: Option<&serde_json::Value>) -> bool {
+    match v {
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::Number(n)) => n.as_u64().unwrap_or(0) != 0,
+        Some(serde_json::Value::String(s)) => matches!(s.trim(), "1" | "true" | "TRUE"),
+        _ => false,
+    }
+}
+
+fn json_str(v: Option<&serde_json::Value>) -> Option<String> {
+    v.and_then(|x| x.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn collect_lsblk_nodes(
+    arr: &[serde_json::Value],
+    parent_tran: Option<&str>,
+    parent_rm: bool,
+    parent_hotplug: bool,
+    out: &mut Vec<FlatBlock>,
+) {
+    for node in arr {
+        let Some(obj) = node.as_object() else { continue };
+        let Some(name) = json_str(obj.get("name")) else { continue };
+        let path = json_str(obj.get("path")).unwrap_or_else(|| format!("/dev/{name}"));
+        let size = json_u64(obj.get("size"));
+        let fstype = json_str(obj.get("fstype"));
+        let label = json_str(obj.get("label"));
+        let mountpoint = json_str(obj.get("mountpoint"));
+        let dev_type = json_str(obj.get("type")).unwrap_or_default();
+        let parttypename = json_str(obj.get("parttypename"));
+        let tran_own = json_str(obj.get("tran"));
+        let tran = tran_own.as_deref().or(parent_tran);
+        let rm = json_bool(obj.get("rm")) || parent_rm;
+        let hotplug = json_bool(obj.get("hotplug")) || parent_hotplug;
+        let is_usb = tran.is_some_and(|t| t.eq_ignore_ascii_case("usb"));
+        let is_mmc = tran.is_some_and(|t| t.eq_ignore_ascii_case("mmc")) || name.starts_with("mmcblk");
+        let external = is_usb || hotplug || is_mmc;
+        let children = obj.get("children").and_then(|v| v.as_array());
+        let has_children = children.is_some_and(|c| !c.is_empty());
+
+        out.push(FlatBlock {
+            name,
+            path: canonical_dev(&path),
+            size,
+            fstype,
+            label,
+            mountpoint,
+            dev_type,
+            parttypename,
+            rm,
+            external,
+            has_children,
+        });
+
+        if let Some(ch) = children {
+            collect_lsblk_nodes(ch, tran, rm, hotplug, out);
+        }
+    }
+}
+
+fn read_lsblk_blocks() -> Vec<FlatBlock> {
+    let Ok(output) = std::process::Command::new("lsblk")
+        .args([
+            "-J",
+            "-b",
+            "-o",
+            "NAME,PATH,SIZE,FSTYPE,LABEL,MOUNTPOINT,RM,TRAN,TYPE,HOTPLUG,PARTTYPENAME",
+        ])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let Ok(root) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
+        return Vec::new();
+    };
+    let Some(arr) = root.get("blockdevices").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    collect_lsblk_nodes(arr, None, false, false, &mut out);
+    out
 }
 
 fn is_ignored_fs(fs: &str, dev: &str, mount: &str) -> bool {
@@ -163,60 +348,144 @@ fn is_net_fs(fs: &str) -> bool {
 }
 
 pub fn list_drives() -> Vec<Drive> {
-    let Ok(content) = std::fs::read_to_string("/proc/mounts") else {
-        return Vec::new();
-    };
+    let blocks = read_lsblk_blocks();
+    let block_map: std::collections::HashMap<String, &FlatBlock> =
+        blocks.iter().map(|b| (b.path.clone(), b)).collect();
+
     let mut seen_mounts = std::collections::HashSet::new();
     let mut seen_devs = std::collections::HashSet::new();
     let mut drives = Vec::new();
 
-    for line in content.lines() {
-        let mut parts = line.split_whitespace();
-        let (Some(dev), Some(raw_mount), Some(fs)) = (parts.next(), parts.next(), parts.next()) else {
+    if let Ok(content) = std::fs::read_to_string("/proc/mounts") {
+        for line in content.lines() {
+            let mut parts = line.split_whitespace();
+            let (Some(dev), Some(raw_mount), Some(fs)) = (parts.next(), parts.next(), parts.next()) else {
+                continue;
+            };
+            let mount = unescape_mount(raw_mount);
+            let canon = canonical_dev(dev);
+            if is_ignored_fs(fs, dev, &mount) {
+                if dev.starts_with("/dev/") {
+                    seen_devs.insert(canon);
+                }
+                continue;
+            }
+            if !seen_mounts.insert(mount.clone()) {
+                continue;
+            }
+            if dev.starts_with("/dev/") && !seen_devs.insert(canon.clone()) && mount != "/" {
+                continue;
+            }
+            let path = PathBuf::from(&mount);
+            let (total, free) = statvfs_space(&path);
+            let (rem_sys, usb_sys) = is_dev_removable_or_usb(&canon);
+            let blk = block_map.get(&canon).copied();
+            let rem = rem_sys || blk.is_some_and(|b| b.rm);
+            let external = usb_sys || blk.is_some_and(|b| b.external);
+            let kind = if is_net_fs(fs) {
+                DriveKind::Network
+            } else if canon.starts_with("/dev/sr")
+                || blk.is_some_and(|b| b.dev_type == "rom")
+                || fs == "iso9660"
+                || fs == "udf"
+            {
+                DriveKind::Optical
+            } else if rem {
+                DriveKind::Removable
+            } else {
+                DriveKind::Fixed
+            };
+            let label = if mount == "/" {
+                "Orion OS (/)".to_string()
+            } else if let Some(lbl) = blk.and_then(|b| b.label.clone()) {
+                lbl
+            } else {
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| mount.clone())
+            };
+            drives.push(Drive {
+                root: path,
+                letter: '/',
+                label,
+                kind,
+                total,
+                free,
+                fs: fs.to_string(),
+                external: external && kind != DriveKind::Network,
+                device: if dev.starts_with("/dev/") { canon } else { String::new() },
+                mounted: true,
+            });
+        }
+    }
+
+    // Discover plugged-in, unmounted external/USB/optical and local partitions via lsblk.
+    for blk in &blocks {
+        if blk.size == 0
+            || blk.has_children
+            || blk.mountpoint.is_some()
+            || seen_devs.contains(&blk.path)
+            || blk.dev_type == "loop"
+            || blk.name.starts_with("zram")
+            || blk.name.starts_with("ram")
+            || blk.name.starts_with("loop")
+        {
+            continue;
+        }
+        let Some(fs) = blk.fstype.as_deref() else {
             continue;
         };
-        let mount = unescape_mount(raw_mount);
-        if is_ignored_fs(fs, dev, &mount) {
+        if !is_mountable_fs(fs) {
             continue;
         }
-        if !seen_mounts.insert(mount.clone()) {
+        if is_hidden_system_partition(blk.label.as_deref(), blk.parttypename.as_deref()) {
             continue;
         }
-        if dev.starts_with("/dev/") && !seen_devs.insert(dev.to_string()) && mount != "/" {
-            continue;
-        }
-        let path = PathBuf::from(&mount);
-        let (total, free) = statvfs_space(&path);
-        let (rem, usb) = is_dev_removable_or_usb(dev);
-        let kind = if is_net_fs(fs) {
-            DriveKind::Network
-        } else if dev.starts_with("/dev/sr") || fs == "iso9660" || fs == "udf" {
+        let (rem_sys, usb_sys) = is_dev_removable_or_usb(&blk.path);
+        let rem = blk.rm || rem_sys;
+        let external = blk.external || usb_sys;
+        let kind = if blk.dev_type == "rom" || blk.path.starts_with("/dev/sr") || fs == "iso9660" || fs == "udf" {
             DriveKind::Optical
         } else if rem {
             DriveKind::Removable
         } else {
             DriveKind::Fixed
         };
-        let label = if mount == "/" {
-            "Orion OS (/)".to_string()
-        } else {
-            path.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| mount.clone())
+        let label = match blk.label.as_deref() {
+            Some(lbl) if !lbl.is_empty() => lbl.to_string(),
+            _ => format!("{} ({})", format_short_size(blk.size), blk.name),
         };
+        seen_devs.insert(blk.path.clone());
         drives.push(Drive {
-            root: path,
+            root: PathBuf::from(&blk.path),
             letter: '/',
             label,
             kind,
-            total,
-            free,
+            total: blk.size,
+            free: 0,
             fs: fs.to_string(),
-            external: usb && kind == DriveKind::Fixed,
+            external,
+            device: blk.path.clone(),
+            mounted: false,
         });
     }
+
     drives.sort_by(|a, b| {
-        let rank = |d: &Drive| if d.root == Path::new("/") { 0 } else if d.kind == DriveKind::Fixed { 1 } else { 2 };
+        let rank = |d: &Drive| {
+            if d.mounted && d.root == Path::new("/") {
+                0
+            } else if d.mounted && d.kind == DriveKind::Fixed && !d.external {
+                1
+            } else if d.mounted && d.kind != DriveKind::Network {
+                2
+            } else if !d.mounted && (d.external || matches!(d.kind, DriveKind::Removable | DriveKind::Optical)) {
+                3
+            } else if !d.mounted {
+                4
+            } else {
+                5
+            }
+        };
         rank(a).cmp(&rank(b)).then_with(|| a.root.cmp(&b.root))
     });
     drives
@@ -265,6 +534,9 @@ pub fn drive_mask() -> u32 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     if let Ok(m) = std::fs::read_to_string("/proc/mounts") {
         m.hash(&mut h);
+    }
+    if let Ok(p) = std::fs::read_to_string("/proc/partitions") {
+        p.hash(&mut h);
     }
     h.finish() as u32
 }
@@ -384,5 +656,33 @@ pub fn kind_from(i: &DiskInfo) -> DiskKind {
         (_, Some(Bus::Nvme), _) => DiskKind::NvmeSsd,
         (Some(false), _, _) => DiskKind::SataSsd,
         _ => DiskKind::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_drives_discovers_root_and_external_blocks() {
+        let drives = list_drives();
+        assert!(drives.iter().any(|d| d.mounted && d.root == Path::new("/")));
+        for d in &drives {
+            eprintln!(
+                "DRIVE: mounted={} kind={:?} external={} root={} dev={} fs={} total={} label={:?}",
+                d.mounted,
+                d.kind,
+                d.external,
+                d.root.display(),
+                d.device,
+                d.fs,
+                d.total,
+                d.label
+            );
+        }
+        assert!(
+            !drives.iter().any(|d| d.label.eq_ignore_ascii_case("VTOYEFI")),
+            "EFI helper partitions should stay hidden when unmounted"
+        );
     }
 }

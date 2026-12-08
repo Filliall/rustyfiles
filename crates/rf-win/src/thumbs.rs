@@ -52,7 +52,7 @@ pub fn picture_only(path: &Path, size: u32) -> Option<Bgra> {
         }
     }
     if has_provider(&ext) {
-        if let Ok(dec) = crate::look::decode::decode_full(path, size) {
+        if let Ok(dec) = crate::look::decode::decode_direct(path, size) {
             if let Some((frame, _)) = dec.frames.into_iter().next() {
                 return Some(frame);
             }
@@ -119,6 +119,7 @@ impl Lane {
             let (q, rx, on_done) = (queue.clone(), rx.clone(), on_done.clone());
             let _ = std::thread::Builder::new()
                 .name(format!("rf-thumb-urgent-{i}"))
+                .stack_size(8 * 1024 * 1024)
                 .spawn(move || {
                     while rx.recv().is_ok() {
                         loop {
@@ -160,6 +161,7 @@ impl ThumbPool {
             let on_done = on_done.clone();
             let _ = std::thread::Builder::new()
                 .name(format!("rf-thumb-{i}"))
+                .stack_size(8 * 1024 * 1024)
                 .spawn(move || {
                     while rx.recv().is_ok() {
                         loop {

@@ -283,6 +283,13 @@ impl DesktopView {
     /// undo).
     fn delete_paths(&mut self, paths: Vec<PathBuf>, permanent: bool, window: &mut Window, cx: &mut Context<Self>) {
         use crate::settings::DeletePref;
+        let mut unique = Vec::with_capacity(paths.len());
+        for p in paths {
+            if !crate::status_center::is_deleting(&p) && !unique.contains(&p) {
+                unique.push(p);
+            }
+        }
+        let paths = unique;
         if paths.is_empty() {
             return;
         }
