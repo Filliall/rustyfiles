@@ -1,6 +1,23 @@
 //! rustyfiles ve DirectLook'un ortak kodu; iki program da bu kütüphaneyi kullanır.
 
+#[cfg(target_os = "linux")]
+extern crate rf_linux as rf_win;
+#[cfg(target_os = "linux")]
+#[path = "shell/desktop/typeahead.rs"]
+pub mod desktop_typeahead;
+#[cfg(target_os = "linux")]
+mod linux_stubs;
+#[cfg(target_os = "linux")]
+pub use linux_stubs::{dock, shell, video_thumb};
+#[cfg(target_os = "linux")]
+pub(crate) use linux_stubs::{
+    admin_helper, convert_video_helper, desktop_page, dock_page, fast_start, glass, glass_watch,
+    gpui_windows, installer, picker, shell_view, shellless, snip, taskbar_preview, update_splash,
+    video_thumb_helper,
+};
+
 mod actions;
+#[cfg(windows)]
 mod admin_helper;
 mod torrent_choice;
 mod state_api;
@@ -10,6 +27,7 @@ mod convert_defaults;
 mod convert_ring;
 mod convert_table;
 mod convert_video;
+#[cfg(windows)]
 mod convert_video_helper;
 mod convert_documents;
 mod aliases;
@@ -17,6 +35,7 @@ mod app_icon;
 mod background;
 mod cut_marks;
 pub mod bench;
+#[cfg(windows)]
 mod fast_start;
 mod bench_view;
 mod brand;
@@ -37,12 +56,17 @@ mod conflict_dialog;
 mod ctx_menu;
 mod disk_dupes;
 mod disk_usage;
+#[cfg(windows)]
 pub mod dock;
+#[cfg(windows)]
 mod desktop_page;
+#[cfg(windows)]
 mod dock_page;
 mod fluent_menu;
 mod flyout;
+#[cfg(windows)]
 mod glass;
+#[cfg(windows)]
 mod glass_watch;
 mod liquid;
 mod layout_panel;
@@ -64,22 +88,30 @@ mod logfile;
 mod layouts;
 pub mod look;
 mod image_cache;
+#[cfg(windows)]
 pub mod video_thumb;
+#[cfg(windows)]
 mod video_thumb_helper;
+#[cfg(windows)]
 mod installer;
 mod open_rules_page;
 mod ops;
 mod multi_rename;
 mod organizer;
+#[cfg(windows)]
 mod picker;
 mod nav_touch;
 mod ui_stall;
 mod places;
 mod settings;
 mod settings_merge;
+#[cfg(windows)]
 mod shellless;
+#[cfg(windows)]
 pub mod shell;
+#[cfg(windows)]
 mod snip;
+#[cfg(windows)]
 mod shell_view;
 mod select_box;
 mod settings_nav;
@@ -88,7 +120,9 @@ mod spring_load;
 mod suggest;
 mod settings_view;
 mod share;
+#[cfg(windows)]
 mod taskbar_preview;
+#[cfg(windows)]
 mod update_splash;
 mod shelf_view;
 mod status_center;
@@ -278,7 +312,7 @@ fn delete_old_copies(root: &std::path::Path, keep: &[PathBuf]) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod dialog_copy_tests {
     use std::os::windows::fs::OpenOptionsExt as _;
 
@@ -331,6 +365,7 @@ fn dialog_copy(root: &std::path::Path) -> Option<String> {
 struct FileLock(#[allow(dead_code)] Option<std::fs::File>);
 
 impl FileLock {
+    #[cfg(windows)]
     fn take(path: &std::path::Path) -> FileLock {
         use std::os::windows::fs::OpenOptionsExt as _;
         for _ in 0..60 {
@@ -341,12 +376,18 @@ impl FileLock {
         }
         FileLock(None)
     }
+
+    #[cfg(not(windows))]
+    fn take(_path: &std::path::Path) -> FileLock {
+        FileLock(None)
+    }
 }
 
 /// Packaged apps' file pickers run in PickerHost.exe, which can only load the registered DLL if
 /// app packages may read it; LocalAppData gives them no access, and the failed load makes the
 /// picker fail (Snipping Tool crashed on Save as). Read and execute for ALL APPLICATION PACKAGES
 /// and ALL RESTRICTED APPLICATION PACKAGES, inherited by the files copied in after.
+#[cfg(windows)]
 fn grant_app_packages(dir: &std::path::Path) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -359,7 +400,10 @@ fn grant_app_packages(dir: &std::path::Path) {
         .status();
 }
 
-#[cfg(test)]
+#[cfg(not(windows))]
+fn grant_app_packages(_dir: &std::path::Path) {}
+
+#[cfg(all(test, windows))]
 mod grant_tests {
     #[test]
     fn app_packages_can_read_the_dialog_folder() {
@@ -593,13 +637,21 @@ fn wait_for_the_old_one() {
     let Some(pid) = std::env::var(AFTER_EXIT_ENV).ok().and_then(|p| p.trim().parse::<u32>().ok()) else { return };
     // (not inherited by what this process starts)
     unsafe { std::env::remove_var(AFTER_EXIT_ENV) };
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
-    // SAFETY: a handle to wait on, closed right after
-    unsafe {
-        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-            let _ = WaitForSingleObject(h, 10_000);
-            let _ = windows::Win32::Foundation::CloseHandle(h);
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+        // SAFETY: a handle to wait on, closed right after
+        unsafe {
+            if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                let _ = WaitForSingleObject(h, 10_000);
+                let _ = windows::Win32::Foundation::CloseHandle(h);
+            }
         }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        std::thread::sleep(std::time::Duration::from_millis(400));
     }
 }
 
