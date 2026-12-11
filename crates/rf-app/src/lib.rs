@@ -111,8 +111,8 @@ mod shellless;
 pub mod shell;
 #[cfg(windows)]
 mod snip;
-#[cfg(windows)]
 mod sftp_ask;
+#[cfg(windows)]
 mod shell_view;
 mod select_box;
 mod settings_nav;
