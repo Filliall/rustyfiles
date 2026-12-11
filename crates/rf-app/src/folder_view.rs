@@ -487,6 +487,8 @@ pub enum FolderEvent {
     Escape,
     /// Browsing into a protected archive: (archive, the given password was wrong).
     NeedPassword(PathBuf, bool),
+    /// An SFTP server's listing waits for the user: its key to trust, or a password (issue 1379).
+    SftpQuestion(rf_win::sftp::Question),
     /// Open/Save dialog: files were opened (double click, Enter): they are the answer.
     Picked(Vec<PathBuf>),
     /// Settings → "Typing filters this folder": a letter typed in the list opens the filter bar with it (issue 106).
@@ -2065,6 +2067,12 @@ impl FolderView {
         .detach();
     }
 
+    /// Shows `text` where the folder's items would be, as a listing that failed shows its error.
+    pub(crate) fn show_error(&mut self, text: String, cx: &mut Context<Self>) {
+        self.error = Some(text);
+        cx.notify();
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         // (a customised folder's icon may have changed without its time or attributes: ask for those again)
         crate::image_cache::refresh_folder_icons();
@@ -2319,7 +2327,7 @@ impl FolderView {
         if self.column_cache.len() != columns {
             cx.notify();
         }
-        let Some(path) = self.location().path().filter(|p| !rf_win::ftp::is_ftp(p)) else { return };
+        let Some(path) = self.location().path().filter(|p| !rf_win::ftp::is_remote(p)) else { return };
         let Some(remote) = touched.changed(path) else { return };
         if !remote && self._watch.is_some() {
             return;
@@ -2438,7 +2446,7 @@ impl FolderView {
             return;
         }
         let Some(path) = self.location().path().map(|p| p.to_path_buf()) else { return };
-        if rf_win::ftp::is_ftp(&path) {
+        if rf_win::ftp::is_remote(&path) {
             return; // no change notifications over FTP; F5 refreshes
         }
         let (tx, mut rx) = mpsc::unbounded::<Option<Vec<(String, Option<Entry>)>>>();
@@ -2769,6 +2777,20 @@ impl FolderView {
                     let _ = tx.unbounded_send(Msg::Done(r.map_err(|e| e.to_string())));
                 })
                 .ok();
+        } else if rf_win::sftp::is_sftp(&path) {
+            // (an error may be a question for the user: the server's key, or a password; see the Done below)
+            let url = path.to_string_lossy().into_owned();
+            std::thread::Builder::new()
+                .name("rf-sftp-list".into())
+                .spawn(move || {
+                    let r = rf_win::sftp::list(&url).map(|es| {
+                        let n = es.len();
+                        let _ = tx.unbounded_send(Msg::Batch(es));
+                        n
+                    });
+                    let _ = tx.unbounded_send(Msg::Done(r.map_err(|e| e.to_string())));
+                })
+                .ok();
         } else if let Some(server) = rf_win::network::server_root(&path) {
             std::thread::Builder::new()
                 .name("rf-shares".into())
@@ -3088,6 +3110,10 @@ impl FolderView {
                             let archive = PathBuf::from(&rest[1..]);
                             self.error = Some(t!("Bu arşiv parola ile korunuyor").to_string());
                             cx.emit(FolderEvent::NeedPassword(archive, wrong));
+                        } else if let Some(q) = rf_win::sftp::Question::decode(&e) {
+                            // an SFTP server's key to trust, or a password to type: the workspace asks, then lists again (issue 1379)
+                            self.error = Some(t!("SFTP server is waiting for an answer").to_string());
+                            cx.emit(FolderEvent::SftpQuestion(q));
                         } else if e != "İptal edildi" {
                             self.error = Some(e);
                             self.offer_bitlocker_unlock(cx);
@@ -7258,7 +7284,9 @@ impl FolderView {
                         if crate::nav_touch::may_hold_archive(&p) && !p.exists() && crate::archive_view::split(&p).is_some() {
                             // extracted together, one Status Center entry
                             in_archive.push(p);
-                        } else if rf_win::ftp::is_ftp(&p) {
+                        } else if rf_win::ftp::is_remote(&p) {
+                            // (an SFTP item is refused there with the read-only notice; given to the shell, its address would open
+                            // whatever program claims sftp:// links)
                             open_in_background(p, cx);
                         } else {
                             plain.push(p);
@@ -10033,6 +10061,11 @@ pub(crate) fn open_in_background(path: PathBuf, cx: &mut App) {
 
 /// [`open_in_background`] for a file of a list sorted this way: an app that walks the file's folder (Photos) walks it in this order.
 pub(crate) fn open_in_background_sorted(path: PathBuf, key: SortKey, ascending: bool, cx: &mut App) {
+    if rf_win::sftp::is_sftp(&path) {
+        // (the first version of SFTP browses only: a file is not downloaded to be opened yet, issue 1379)
+        crate::shell_view::sftp_read_only_notice(cx);
+        return;
+    }
     // (the name test first: it costs nothing, and `exists` on a place that has to wake up holds the UI thread)
     if !rf_win::ftp::is_ftp(&path) && crate::nav_touch::may_hold_archive(&path) && !path.exists() && crate::archive_view::split(&path).is_some() {
         // an item inside an archive: extract just it (Status Center), open the real file
@@ -10211,6 +10244,11 @@ impl Render for FolderView {
                 }
             }))
             .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
+                // an open convert ring takes Esc for itself: it goes away and the selection stays (it is what the ring was opened for)
+                if this.ring.escape() {
+                    cx.notify();
+                    return;
+                }
                 if QUICK_LOOK_OPEN.load(Ordering::Relaxed) {
                     cx.emit(FolderEvent::QuickLook);
                     return;

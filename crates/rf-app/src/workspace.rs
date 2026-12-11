@@ -1129,7 +1129,7 @@ mod new_tab_tests {
 /// the UI thread for seconds); a folder merely named like an archive goes without the button.
 pub(crate) fn tab_terminal_dir(loc: &Location) -> Option<PathBuf> {
     let Location::Path(p) = loc else { return None };
-    (!rf_win::ftp::is_ftp(p) && rf_win::network::server_root(p).is_none() && !crate::nav_touch::may_hold_archive(p))
+    (!rf_win::ftp::is_remote(p) && rf_win::network::server_root(p).is_none() && !crate::nav_touch::may_hold_archive(p))
         .then(|| p.clone())
 }
 
@@ -1766,7 +1766,7 @@ impl Workspace {
             FolderEvent::ToOtherPane(kind, paths) => {
                 if let Some(other) = this.other_pane(emitter) {
                     let dest = match other.read(cx).location() {
-                        Location::Path(p) if !rf_win::ftp::is_ftp(p) && rf_win::network::server_root(p).is_none() => Some(p.clone()),
+                        Location::Path(p) if !rf_win::ftp::is_remote(p) && rf_win::network::server_root(p).is_none() => Some(p.clone()),
                         _ => None,
                     };
                     if let Some(dest) = dest {
@@ -1849,6 +1849,7 @@ impl Workspace {
                     let _ = view.update(cx, |v, cx| v.refresh(cx));
                 });
             }
+            FolderEvent::SftpQuestion(q) => crate::sftp_ask::ask(q.clone(), emitter.downgrade(), window, cx),
             FolderEvent::BulkRename(paths) => this.open_bulk_rename(paths.clone(), window, cx),
             FolderEvent::AddToShelf(paths) => {
                 let paths = paths.clone();
@@ -2886,7 +2887,7 @@ impl Workspace {
             ShelfEvent::Transfer(kind, items) => {
                 let dest = match self.active_tab().read(cx).location() {
                     Location::Path(p)
-                        if !rf_win::ftp::is_ftp(p) && rf_win::network::server_root(p).is_none() =>
+                        if !rf_win::ftp::is_remote(p) && rf_win::network::server_root(p).is_none() =>
                     {
                         Some(p.clone())
                     }
@@ -4428,7 +4429,7 @@ impl Workspace {
         }
         let has = paths
             .iter()
-            .any(|p| !rf_win::ftp::is_ftp(p) && crate::is_dir_bounded(p.clone(), std::time::Duration::from_millis(300)).unwrap_or(false));
+            .any(|p| !rf_win::ftp::is_remote(p) && crate::is_dir_bounded(p.clone(), std::time::Duration::from_millis(300)).unwrap_or(false));
         self.pin_drag_dirs = Some((first.clone(), has));
         has
     }
@@ -4932,8 +4933,12 @@ impl Workspace {
         let drop = |id: &'static str, icon: L, label: Option<&'static str>, tip: &'static str, enabled: bool, look: crate::toolbar_layout::Look, cx: &mut Context<Self>, which: fn(&Self, &App) -> crate::ctx_menu::BarMenu| {
             // (a word of its own, or the tooltip's: "Sırala ve gruplandır")
             let label: Option<SharedString> = look.word_shown(label.is_some()).then(|| label.map(SharedString::from).unwrap_or_else(|| crate::i18n::t(tip).into()));
+            // (where the button stands, so its menu can open on its left edge: a click carries no bounds, issue 1876)
+            let spot = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+            let reported = spot.clone();
             h_flex()
                 .id(id)
+                .relative()
                 .role(Role::Button)
                 .aria_label(accessible_name(crate::i18n::t(tip)))
                 .h(px(theme::command_button_px()))
@@ -4950,14 +4955,14 @@ impl Workspace {
                 // (Explorer's "See more" has no arrow, issue 229; nor with Windows' pictures in the other look, issue 403)
                 .when(!(windows_icons && id == "cb-more"), |d| d.child(div().text_color(p.text_secondary).child(toolbar_icon(L::ChevronDown))))
                 .when(enabled, |d| {
-                    d.hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)).on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    d.hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)).on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
                         let menu = which(this, cx);
-                        // drop down from under the button (the bar's bottom edge)
-                        let bars = theme::address_row_h(windows_theme) + theme::command_bar_h(windows_theme);
-                        let pos = point(ev.position().x - px(14.), theme::titlebar_h() + px(bars));
+                        // drop down from under the button (the bar's bottom edge), its left edge under the button's
+                        let pos = bar_menu_pos(spot.get(), windows_theme);
                         this.active_tab().clone().update(cx, |v, cx| v.show_bar_menu(menu, pos, window, cx));
                     }))
                 })
+                .child(canvas(move |b, _, _| reported.set(b), |_, _, _, _| ()).absolute().top_0().left_0().size_full())
         };
         let sep = || div().w(px(1.)).h(px(20.)).mx_1().bg(p.divider);
         // which buttons the user wants (Settings > Appearance > Toolbar buttons)
@@ -5191,8 +5196,12 @@ impl Workspace {
                 )
             })
             .when(!menu_commands.is_empty(), |d| {
+                // (the same as the buttons above: the menu opens on this button's left edge, issue 1876)
+                let spot = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+                let reported = spot.clone();
                 d.child(
                     h_flex().id("cb-quick-menu")
+                        .relative()
                         .role(Role::Button).aria_label(menu_name)
                         .h(px(theme::command_button_px())).px_2().gap_1().flex_shrink_0().items_center()
                         .rounded(theme::RADIUS_SM).tab_index(0).cursor_pointer()
@@ -5200,9 +5209,9 @@ impl Workspace {
                         .when(!popups_open, |d| d.tooltip(move |w, cx| crate::preview::clear_of_preview(gpui_kit::component::tooltip::Tooltip::new(menu_name).build(w, cx), cx)))
                         .child(Icon::new(L::Layers).size(px(16.)))
                         .child(Icon::new(L::ChevronDown).size(px(12.)).text_color(p.text_secondary))
-                        .on_click(move |ev, window, cx| {
-                            let bars = theme::address_row_h(windows_theme) + theme::command_bar_h(windows_theme);
-                            let pos = point(ev.position().x - px(14.), theme::TITLEBAR_H + px(bars));
+                        .child(canvas(move |b, _, _| reported.set(b), |_, _, _, _| ()).absolute().top_0().left_0().size_full())
+                        .on_click(move |_ev, window, cx| {
+                            let pos = bar_menu_pos(spot.get(), windows_theme);
                             crate::fluent_menu::show(Menu { quick: Vec::new(), items: menu_commands.clone() }, pos, window, cx);
                         }),
                 )
@@ -6011,7 +6020,7 @@ impl Workspace {
                         }
                     })
                     .on_drop(|paths: &ExternalPaths, _, cx| {
-                        let items: Vec<PathBuf> = paths.paths().iter().filter(|p| !rf_win::ftp::is_ftp(p)).cloned().collect();
+                        let items: Vec<PathBuf> = paths.paths().iter().filter(|p| !rf_win::ftp::is_remote(p)).cloned().collect();
                         if !items.is_empty() {
                             crate::status_center::delete(cx, items, false);
                         }
@@ -7044,6 +7053,33 @@ fn pins_with_inserted(pins: &[PathBuf], dirs: &[PathBuf], at: &Path, after: bool
     }
     out.splice(ix..ix, seen);
     (out != pins).then_some(out)
+}
+
+/// Where a command bar button's menu opens: under the bar (the bar's bottom edge) and at the button's left edge, whichever part of the
+/// button the click landed on. The click's own x placed it before, so the menu slid along the button with the cursor (issue 1876).
+///
+/// `button` is the button's place in the window; each button reports it from the canvas inside it, since a mouse click carries none.
+fn bar_menu_pos(button: Bounds<Pixels>, windows_theme: bool) -> Point<Pixels> {
+    let bars = theme::address_row_h(windows_theme) + theme::command_bar_h(windows_theme);
+    point(button.left(), theme::titlebar_h() + px(bars))
+}
+
+#[cfg(test)]
+mod bar_menu_tests {
+    // (not `use super::*` nor `use gpui_kit::*`: either brings gpui's `test` attribute in, and `#[test]` expands into itself)
+    use super::bar_menu_pos;
+    use gpui_kit::{Bounds, point, px, size};
+
+    /// Issue 1876: the menu of the bar's "More" and "New" buttons used to open where the cursor was, so clicking the button's right
+    /// end put the menu there. It stands on the button's left edge, so the same button always opens the menu in the same place.
+    #[test]
+    fn a_command_bar_menu_opens_on_its_buttons_left_edge() {
+        let more = Bounds::new(point(px(512.), px(100.)), size(px(46.), px(32.)));
+        assert_eq!(f32::from(bar_menu_pos(more, false).x), 512., "the menu's left edge is the button's, not the click's");
+        // (a button further right, and the bar's other look: still its own left edge, under the bar)
+        let new = Bounds::new(point(px(96.), px(100.)), size(px(84.), px(32.)));
+        assert_eq!(f32::from(bar_menu_pos(new, true).x), 96., "each button opens its own menu on its own edge");
+    }
 }
 
 #[cfg(test)]
