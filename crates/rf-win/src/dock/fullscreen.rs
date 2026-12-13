@@ -33,7 +33,12 @@ pub struct Foreground {
 pub const UWP_FRAME_CLASS: &str = "ApplicationFrameWindow";
 
 /// Window classes of the shell: they may cover the whole screen without being a full-screen application.
-pub const SHELL_CLASSES: [&str; 8] = [
+///
+/// `Shell_LightDismissOverlay` is the invisible, click-catching sheet Windows lays over every monitor behind the clipboard (Win+V)
+/// and emoji (Win+.) panels so a click outside closes them: it covers the screen without a title bar, so it looked like a full-screen
+/// program and the dock hid on the monitors where the panel was not (issues 1538, 1695).
+pub const SHELL_CLASSES: [&str; 9] = [
+    "Shell_LightDismissOverlay",
     "Progman",
     "WorkerW",
     "Shell_TrayWnd",
@@ -431,6 +436,16 @@ mod tests {
             borderless_popup: false,
             uwp_frame: false,
         }
+    }
+
+    #[test]
+    fn the_clipboard_panels_click_catcher_is_not_a_full_screen_program() {
+        assert!(is_shell_class("Shell_LightDismissOverlay"));
+        // (what was measured: a 4000 px popup without a caption from ShellAppRuntime, over the whole primary monitor)
+        let mut f = fg(Rect::new(-618, -618, 3382, 3382));
+        f.caption = false;
+        f.shell = is_shell_class("Shell_LightDismissOverlay");
+        assert!(!is_fullscreen(Some(&f), Rect::new(0, 0, 2560, 1440)));
     }
 
     #[test]

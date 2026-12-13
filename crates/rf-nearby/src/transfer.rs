@@ -303,6 +303,12 @@ async fn receive(
         proto::write_frame(ctl_send, &decline("a file name is not allowed")).await?;
         return Err(Declined.into());
     }
+    // the sizes are the sender's numbers: a sum that wraps around showed a few KB in the offer for hundreds of GB (reported
+    // privately)
+    let Some(total) = items.iter().try_fold(0u64, |a, i| a.checked_add(i.size)) else {
+        proto::write_frame(ctl_send, &decline("the sizes do not add up")).await?;
+        return Err(Declined.into());
+    };
     let trusted = inner.trusts(fp);
     if inner.visibility() == Visibility::Trusted && !trusted {
         proto::write_frame(ctl_send, &decline("the device only takes files from its trusted devices")).await?;
@@ -326,7 +332,7 @@ async fn receive(
             trusted,
             names,
             file_count: items.iter().filter(|i| i.is_file()).count() as u64,
-            total_bytes: items.iter().map(|i| i.size).sum(),
+            total_bytes: total,
         };
         inner.listener.receiving(offer);
         Some(PathBuf::from(&inner.cfg.inbox))
@@ -340,7 +346,7 @@ async fn receive(
             trusted,
             names,
             file_count: items.iter().filter(|i| i.is_file()).count() as u64,
-            total_bytes: items.iter().map(|i| i.size).sum(),
+            total_bytes: total,
         };
         if !inner.begin_asking(&hello.id) {
             proto::write_frame(ctl_send, &decline("the device is busy with other offers")).await?;
@@ -367,21 +373,23 @@ async fn receive(
     proto::write_frame(ctl_send, &Answer { accept: true, reason: None, resume: resume.clone() }).await?;
     let started = std::time::Instant::now();
 
-    let total: u64 = items.iter().map(|i| i.size).sum();
     let done = Arc::new(AtomicU64::new(resume.iter().sum()));
     let ticker = progress_ticker(inner.clone(), tid, done.clone(), total);
     let files = items.iter().filter(|i| i.is_file()).count();
     let stages = Arc::new(stages);
     let sizes: Arc<Vec<u64>> = Arc::new(items.iter().map(|i| i.size).collect());
+    let resume = Arc::new(resume);
     let mut tasks = Vec::new();
     for _ in 0..files {
         let mut stream = conn.accept_uni().await?;
-        let (stages, sizes, done) = (stages.clone(), sizes.clone(), done.clone());
+        let (stages, sizes, resume, done) = (stages.clone(), sizes.clone(), resume.clone(), done.clone());
         tasks.push(tokio::spawn(async move {
             let header: FileHeader = proto::read_frame(&mut stream).await?;
             let index = header.index as usize;
             let stage = stages.get(index).ok_or_else(|| anyhow!("no item {index}"))?;
-            anyhow::ensure!(header.offset <= sizes[index], "offset past the end");
+            // (a stream may start no later than what this side said it already has: a later start made the file that long
+            // without its bytes being sent, and the sender can hash zeros as easily as anything; reported privately)
+            anyhow::ensure!(header.offset <= resume[index] && header.offset <= sizes[index], "offset past what was asked for");
             if let Some(dir) = stage.parent() {
                 tokio::fs::create_dir_all(dir).await?;
             }
@@ -581,6 +589,13 @@ fn make_link(target: &Path, to: &str, rel: &str, links: &std::collections::HashS
     }
     #[cfg(unix)]
     {
+        // (and on the disk: none of the folders the link is made in may be a link already, or it would be made wherever that
+        // one points; `link_stays_inside_of` refuses that by the paths, this is the same rule against what is really there)
+        let folders = rel.split('/').count().saturating_sub(1);
+        if target.ancestors().skip(1).take(folders).any(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.file_type().is_symlink())) {
+            log::warn!("nearby: the link {rel} would be made through another link; left out");
+            return;
+        }
         if let Some(dir) = target.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -602,6 +617,9 @@ pub fn link_stays_inside(rel: &str, to: &str) -> bool {
 /// [`link_stays_inside`], with the paths of the transfer's other links (`links`): a target that goes THROUGH one of them is refused.
 /// The check is on the text, and a link on the way can lead anywhere, so `a/link/../..` was let through although it resolved outside
 /// (a private security report; macOS only, links are not made on Windows).
+///
+/// The link's own place counts the same way: a link whose folder runs through another link of the transfer would be made
+/// wherever that one points, and its target followed from there (a private security report; macOS only).
 pub fn link_stays_inside_of(rel: &str, to: &str, links: &std::collections::HashSet<&str>) -> bool {
     if to.is_empty() || to.starts_with('/') || to.contains([':', '\\']) {
         return false;
@@ -609,6 +627,13 @@ pub fn link_stays_inside_of(rel: &str, to: &str, links: &std::collections::HashS
     let mut at: Vec<&str> = rel.split('/').collect();
     at.pop();
     if at.is_empty() {
+        return false;
+    }
+    let is_link = |path: &str| {
+        let path = path.to_lowercase();
+        links.iter().any(|l| l.to_lowercase() == path)
+    };
+    if (1..=at.len()).any(|n| is_link(&at[..n].join("/"))) {
         return false;
     }
     let parts: Vec<&str> = to.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
@@ -961,5 +986,10 @@ mod tests {
         assert!(!link_stays_inside_of("App.app/x", "a/L/../../y", &links), "case-variant through the link a/l");
         assert!(link_stays_inside_of("App.app/x", "a/l", &links), "a link to the link itself is fine");
         assert!(link_stays_inside_of("App.app/x", "a/m/../y", &links), "another folder on the way is fine");
+        // the link's own folder runs through another link: it would be made wherever that one points
+        let chain: std::collections::HashSet<&str> = ["Top/x/l1", "Top/x/l1/l2"].into_iter().collect();
+        assert!(link_stays_inside_of("Top/x/l1", "..", &chain), "the first link itself stays inside");
+        assert!(!link_stays_inside_of("Top/x/l1/l2", "../..", &chain), "made through l1");
+        assert!(!link_stays_inside_of("Top/X/L1/l2/l3", "a", &chain), "case-variant, deeper");
     }
 }

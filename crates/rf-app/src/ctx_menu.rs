@@ -864,7 +864,7 @@ impl FolderView {
             v.push(Item::action(t!("Klasörü düzenle"), icon(L::WandSparkles), move |w, cx| crate::organizer::organize_folder(d.clone(), w, cx)));
         }
         // Git (Files: initialize / clone from the folder background)
-        if !self.is_search() && !crate::archive_view::is_browsable_path(dir) {
+        if !self.is_search() && !crate::archive_view::is_browsable_path(dir) && mp.git_menu {
             let mut git_items = Vec::new();
             if self.git.is_none() {
                 let (m, d) = (me.clone(), dir.to_path_buf());

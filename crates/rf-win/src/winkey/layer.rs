@@ -26,7 +26,7 @@
 
 use std::sync::Arc;
 
-use super::machine::{VK_D, VK_E, VK_LWIN, VK_OEM_PERIOD, VK_R, VK_RWIN, VK_S, VK_V, WinMachine, WinOutcome};
+use super::machine::{VK_D, VK_E, VK_LWIN, VK_OEM_PERIOD, VK_R, VK_RWIN, VK_S, VK_SPACE, VK_V, WinMachine, WinOutcome};
 use super::mask::MaskSender;
 use super::queue::Posted;
 use super::service::KeyProbe;
@@ -60,7 +60,7 @@ pub struct KeyLayer {
     given_up: bool,
     held: Held,
     /// The keys whose press was swallowed and whose release is still to come, indexed by `combo_slot`.
-    combo_down: [bool; 15],
+    combo_down: [bool; 16],
     /// The mask key was sent for the current Windows-key hold because a chord of ours took a key.
     combo_masked: bool,
     /// The keyboard's own state, asked once at the press of E or D (see `on_event`); `None` in the layer's unit tests that do not need it.
@@ -78,7 +78,7 @@ impl KeyLayer {
             seq: 0,
             given_up: false,
             held: Held { lwin: win_left, rwin: win_right, ..Held::default() },
-            combo_down: [false; 15],
+            combo_down: [false; 16],
             combo_masked: false,
             probe: None,
         }
@@ -133,7 +133,7 @@ impl KeyLayer {
             let shell_combos = win_key && self.shared.combos_on();
             // About to decide on a chord with a Windows key believed down: ask the keyboard once.
             // If neither Windows key is down, the belief is stale, so let the typing pass.
-            if k.down && !k.injected() && combo_slot(k.vk).is_some() && (shell_combos || !matches!(k.vk, VK_OEM_PERIOD | VK_V)) &&
+            if k.down && !k.injected() && combo_slot(k.vk).is_some() && (shell_combos || !matches!(k.vk, VK_OEM_PERIOD | VK_V | VK_SPACE)) &&
                 self.win.any_down() && let Some(p) = &self.probe && !p.down(VK_LWIN) && !p.down(VK_RWIN) {
                 self.win.forget_held();
                 self.held.lwin = false;
@@ -267,6 +267,8 @@ fn combo_slot(vk: u32) -> Option<usize> {
         VK_V => Some(13),
         // (Win+R, issue 1075)
         VK_R => Some(14),
+        // (Win+Space: the next keyboard layout)
+        VK_SPACE => Some(15),
         _ => None,
     }
 }

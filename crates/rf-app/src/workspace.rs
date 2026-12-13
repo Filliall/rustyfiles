@@ -989,6 +989,10 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
         None => (msg, false),
     };
     let (loc, select) = parse_launch(&msg);
+    // the folder is read while its window or tab is made: the view takes the reading over (launch_prefetch)
+    if let Location::Path(p) = &loc {
+        crate::launch_prefetch::start(p);
+    }
     // (with "open folders from other programs in a new window" on, no window takes it as a tab: issue 77)
     let list = if cx.global::<crate::settings::Settings>().launch_in_new_window && !ours {
         Vec::new()
@@ -1481,27 +1485,16 @@ impl Workspace {
             None if PENDING_NAMED.lock().unwrap().is_some() => {
                 let named = PENDING_NAMED.lock().unwrap().take().unwrap_or_default();
                 this.session_name = Some(named.name.clone());
-                for t in &named.tabs {
-                    this.open_tab(session_place(t), window, cx);
-                }
+                this.append_session_tabs(&named.tabs, &named.panes, window, cx);
                 if this.tabs.is_empty() {
                     this.open_tab(Location::Home, window, cx);
-                }
-                for (ix, loc, active) in panes_to_restore(&named.panes, this.tabs.len()) {
-                    this.open_second_pane(ix, loc, active, window, cx);
                 }
                 this.apply_marks(0, &named.marks);
                 let a = named.active.min(this.tabs.len() - 1);
                 this.activate(a, window, cx);
             }
             None if prefs.startup == crate::settings::StartupPref::Continue && !prefs.session_tabs.is_empty() => {
-                for t in &prefs.session_tabs {
-                    this.open_tab(session_place(t), window, cx);
-                }
-                // the tabs that were split in two get their second pane back, at its own folder and with the focus where it was
-                for (ix, loc, active) in panes_to_restore(&prefs.session_panes, this.tabs.len()) {
-                    this.open_second_pane(ix, loc, active, window, cx);
-                }
+                this.append_session_tabs(&prefs.session_tabs, &prefs.session_panes, window, cx);
                 this.apply_marks(0, &prefs.session_tab_marks);
                 let a = prefs.session_active.min(this.tabs.len() - 1);
                 this.activate(a, window, cx);
@@ -1668,6 +1661,25 @@ impl Workspace {
             self.tabs.iter().map(|t| (t.left.read(cx).location().clone(), t.right.as_ref().map(|r| (r.read(cx).location().clone(), t.right_active)))).collect();
         let (left, panes) = session_record(&tabs);
         (left, panes, marks)
+    }
+
+    fn append_session_tabs(
+        &mut self,
+        tabs: &[String],
+        panes: &[crate::settings::SessionPane],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let start = self.tabs.len();
+        // The saved layout wins: a default split would already occupy the pane we need to restore.
+        let previous = std::mem::replace(&mut self.single_pane_once, true);
+        for tab in tabs {
+            self.open_tab(session_place(tab), window, cx);
+        }
+        self.single_pane_once = previous;
+        for (ix, loc, active) in panes_to_restore(panes, self.tabs.len() - start) {
+            self.open_second_pane(start + ix, loc, active, window, cx);
+        }
     }
 
     /// Pins and names the tabs `from..` as the session recorded (`marks`, indexed from `from`): see [`marks_to_restore`].
@@ -2169,15 +2181,10 @@ impl Workspace {
     fn take_named_session(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(named) = cx.global::<crate::settings::Settings>().saved_sessions.iter().find(|s| s.name == name).cloned() else { return };
         let old = self.tabs.len();
-        for t in &named.tabs {
-            self.open_tab(session_place(t), window, cx);
-        }
+        self.append_session_tabs(&named.tabs, &named.panes, window, cx);
         if self.tabs.len() == old {
             // (a session with no tab leaves the window as it is)
             return;
-        }
-        for (ix, loc, active) in panes_to_restore(&named.panes, self.tabs.len() - old) {
-            self.open_second_pane(old + ix, loc, active, window, cx);
         }
         for i in (0..old).rev() {
             let tab = self.tabs.remove(i);
@@ -4719,6 +4726,8 @@ impl Workspace {
             .border_1()
             .border_color(if focused { p.accent } else { p.border })
             .relative()
+            // the New Year's frost (seasonal.rs)
+            .when(crate::seasonal::on(cx), |d| d.child(crate::seasonal::frost(if explorer_look { f32::from(theme::RADIUS) } else { 18. }, p.dark)))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if this.search_mode && ev.keystroke.key == "escape" {
                     this.exit_search(window, cx);
@@ -6033,8 +6042,9 @@ impl Workspace {
         let position = cx.global::<crate::settings::Settings>().recycle_pin_position.unwrap_or(len).min(len);
         let active = self.active_tab().read(cx).location() == &Location::RecycleBin;
         let accent = p.accent;
+        // in the accent like the other pinned items, instead of the muted grey used beside Settings at the bottom
         let item = self.sidebar_item(
-            "sb-recycle".into(), L::Trash, p.text_secondary, t!("Geri Dönüşüm Kutusu").into(),
+            "sb-recycle".into(), L::Trash, p.accent, t!("Geri Dönüşüm Kutusu").into(),
             Location::RecycleBin, active, true, None, p, cx, &["user-trash"],
         );
         div().id("sb-recycle-pin-wrap").flex_shrink_0()
@@ -7431,6 +7441,14 @@ pub fn edit_in_text_editor(paths: Vec<PathBuf>, editor: String) {
     });
 }
 
+/// VS Code's `code` launcher as the PATH has it (`code.cmd`, `code.exe`, `code.bat`, in that order within each folder): only the PATH's
+/// absolute folders, never the current folder.
+#[cfg(windows)]
+fn code_on_path() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).filter(|d| d.is_absolute()).find_map(|d| ["code.cmd", "code.exe", "code.bat"].iter().map(|n| d.join(n)).find(|p| p.is_file()))
+}
+
 /// Drop onto a sidebar entry / breadcrumb segment: Explorer rules (same volume = move).
 /// Opens `dir` in the user's editor (`ide` path, else VS Code's `code` launcher).
 pub fn open_in_ide(dir: PathBuf, ide: String) {
@@ -7439,12 +7457,18 @@ pub fn open_in_ide(dir: PathBuf, ide: String) {
             // "automatic": the first of the editors we know that is installed (`rf_win::editors`; looked for here, on this thread)
             match rf_win::editors::installed().first() {
                 Some(editor) => std::process::Command::new(&editor.exe).arg(&dir).spawn(),
-                // none of them: `code` on the PATH, as it always was (a .cmd launcher: through cmd, without a console window)
+                // None of them: `code` on the PATH, as it always was. Looked for on the PATH only and started by its full path, with the
+                // folder as an argument: `cmd /c code .` run inside the folder found a `code.cmd` or `code.exe` IN that folder first (cmd
+                // searches the current folder before the PATH), so opening a downloaded folder could run a program it carried
+                // (reported privately).
                 #[cfg(windows)]
                 None => {
                     use std::os::windows::process::CommandExt;
                     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                    std::process::Command::new("cmd").args(["/c", "code", "."]).current_dir(&dir).creation_flags(CREATE_NO_WINDOW).spawn()
+                    match code_on_path() {
+                        Some(code) => std::process::Command::new(code).arg(&dir).creation_flags(CREATE_NO_WINDOW).spawn(),
+                        None => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no editor found and no `code` on the PATH")),
+                    }
                 }
                 #[cfg(not(windows))]
                 None => std::process::Command::new("code").arg(&dir).spawn(),
@@ -8063,6 +8087,17 @@ impl Render for Workspace {
             static FIRST: std::sync::Once = std::sync::Once::new();
             FIRST.call_once(|| crate::start_mark("first render"));
         }
+        // each window's first render in the hand-over's time marks (a window now and then showed 115 ms later than the others
+        // in twenty handed-over opens, 2026-12-11: whether its render or its showing is late)
+        if rf_win::handover::tracing() {
+            static SEEN: std::sync::Mutex<Vec<gpui_kit::EntityId>> = std::sync::Mutex::new(Vec::new());
+            let id = cx.entity_id();
+            let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+            if !seen.contains(&id) {
+                seen.push(id);
+                rf_win::handover::trace("window: first render");
+            }
+        }
         crate::image_cache::set_ui_scale(window.scale_factor());
         // the text size (Settings > Appearance, issue 89): the window's base size, which the texts are given in
         let rem = crate::settings::rem_for(cx.global::<crate::settings::Settings>().text_percent);
@@ -8377,9 +8412,12 @@ impl Render for Workspace {
                 .child(action("star-no", t!("Bir daha gösterme"), false))
         });
         // one suggestion at a time, when something on screen showed it would help (suggest.rs); never while a copy runs
+        // (something rustyfiles turned on by itself is said first, once, in place of a tip: notices.rs)
         let tip_strip = if self.picker.is_none() {
-            let busy = self.ops.read(cx).running() > 0;
-            crate::suggest::strip(&p, busy, cx)
+            crate::notices::strip(&p, cx).or_else(|| {
+                let busy = self.ops.read(cx).running() > 0;
+                crate::suggest::strip(&p, busy, cx)
+            })
         } else {
             None
         };

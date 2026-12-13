@@ -109,6 +109,8 @@ pub trait Actions {
     fn start_snip(&mut self);
     /// Win+. or Win+V: ask Windows to show the appropriate input panel view.
     fn show_input_panel(&mut self, view: View);
+    /// Win+Space: the window in front switches to the next keyboard layout.
+    fn next_layout(&mut self);
     /// Win+1 .. Win+9: the dock's n-th app (0-based), as a click on its icon.
     fn dock_app(&mut self, n: u8);
     /// An effect of the chord, for the open switcher.
@@ -209,6 +211,13 @@ pub fn handle(p: Posted, log_only: bool, shared: &Shared, a: &mut dyn Actions) {
                 a.log(&format!("{}: would ask for the Windows input panel (log only)", view.shortcut()));
             } else {
                 a.show_input_panel(view);
+            }
+        }
+        Posted::WinCombo(Combo::NextLayout) => {
+            if log_only {
+                a.log("win+space: would switch to the next keyboard layout (log only)");
+            } else {
+                a.next_layout();
             }
         }
         Posted::Lost => {
@@ -316,6 +325,14 @@ impl Actions for GpuiActions<'_> {
         self.cx.background_executor().spawn(async move {
             if let Err(e) = input_panel::show(view) {
                 log::warn!("{}: the Windows input panel request failed: {e}", view.shortcut());
+            }
+        }).detach();
+    }
+    fn next_layout(&mut self) {
+        // (a message to another program's window: off the UI thread, like the input panel)
+        self.cx.background_executor().spawn(async move {
+            if !input_panel::next_keyboard_layout() {
+                log::info!("win+space: no window in front to switch the keyboard layout of");
             }
         }).detach();
     }
@@ -618,6 +635,7 @@ mod tests {
         quick_searches: u32,
         snips: u32,
         input_panels: Vec<View>,
+        layouts: u32,
         apps: Vec<u8>,
     }
 
@@ -655,6 +673,9 @@ mod tests {
         }
         fn show_input_panel(&mut self, view: View) {
             self.input_panels.push(view);
+        }
+        fn next_layout(&mut self) {
+            self.layouts += 1;
         }
         fn apply(&mut self, effect: Effect) {
             self.applied.push(effect);
@@ -891,6 +912,16 @@ mod tests {
         handle(Posted::WinCombo(rf_win::winkey::Combo::Desktop), false, &shared(), &mut f);
         assert_eq!((f.files, f.desktops), (1, 1));
         assert_eq!(f.lines, vec!["win+e: opened a file window", "win+d: show desktop toggled"]);
+    }
+
+    #[test]
+    fn win_space_switches_the_layout_and_nothing_in_log_only_mode() {
+        let mut f = Fake::default();
+        handle(Posted::WinCombo(rf_win::winkey::Combo::NextLayout), true, &shared(), &mut f);
+        assert_eq!(f.layouts, 0);
+        assert!(f.lines.last().unwrap().contains("would"));
+        handle(Posted::WinCombo(rf_win::winkey::Combo::NextLayout), false, &shared(), &mut f);
+        assert_eq!(f.layouts, 1);
     }
 
     #[test]

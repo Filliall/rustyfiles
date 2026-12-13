@@ -39,6 +39,9 @@ pub enum Combo {
     InputPanel(View),
     /// Win+1 .. Win+9: the dock's first .. ninth app (0 .. 8), as on Windows' taskbar (issue 91).
     App(u8),
+    /// Win+Space: the next keyboard layout. On Windows 10 Explorer is the one that answers it, so with no Explorer the keys did
+    /// nothing; taken like the input panel keys, only while no Explorer is the shell.
+    NextLayout,
 }
 
 pub const VK_E: u32 = 0x45;
@@ -47,6 +50,7 @@ pub const VK_R: u32 = 0x52;
 pub const VK_S: u32 = 0x53;
 pub const VK_V: u32 = 0x56;
 pub const VK_OEM_PERIOD: u32 = 0xBE;
+pub const VK_SPACE: u32 = 0x20;
 pub const VK_SHIFT: u32 = 0x10;
 pub const VK_LSHIFT: u32 = 0xA0;
 pub const VK_RSHIFT: u32 = 0xA1;
@@ -65,6 +69,7 @@ const fn combo_of(vk: u32, input_panels: bool) -> Option<Combo> {
         VK_R => Some(Combo::Run),
         VK_OEM_PERIOD if input_panels => Some(Combo::InputPanel(View::Emoji)),
         VK_V if input_panels => Some(Combo::InputPanel(View::Clipboard)),
+        VK_SPACE if input_panels => Some(Combo::NextLayout),
         0x31..=0x39 => Some(Combo::App((vk - 0x31) as u8)),
         _ => None,
     }
@@ -577,5 +582,20 @@ mod tests {
         let mut m = WinMachine::new();
         let r = feed_snip(&mut m, &[(VK_LWIN, true), (VK_LSHIFT, true), (VK_R, true)]);
         assert_eq!(r[2], WinOutcome::Nothing);
+    }
+
+    #[test]
+    fn win_space_is_a_chord_only_while_the_shell_keys_are_ours() {
+        // (with no Explorer: the next layout; each press of Space while the Windows key is held is one more)
+        let mut m = WinMachine::new();
+        assert_eq!(m.feed_ex(VK_LWIN, true, false, false, false, true), WinOutcome::Nothing);
+        assert_eq!(m.feed_ex(VK_SPACE, true, false, false, false, true), WinOutcome::Combo(Combo::NextLayout));
+        assert_eq!(m.feed_ex(VK_SPACE, true, false, false, false, true), WinOutcome::Nothing, "an auto-repeat");
+        assert_eq!(m.feed_ex(VK_SPACE, false, false, false, false, true), WinOutcome::Nothing);
+        assert_eq!(m.feed_ex(VK_SPACE, true, false, false, false, true), WinOutcome::Combo(Combo::NextLayout));
+        // with Explorer as the shell it answers the keys itself
+        let mut e = WinMachine::new();
+        e.feed_ex(VK_LWIN, true, false, false, false, false);
+        assert_eq!(e.feed_ex(VK_SPACE, true, false, false, false, false), WinOutcome::Nothing);
     }
 }

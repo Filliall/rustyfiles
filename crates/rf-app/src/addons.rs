@@ -80,11 +80,21 @@ pub(crate) fn dir_of(id: &str) -> Option<PathBuf> {
     (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')).then(|| root().map(|r| r.join(id))).flatten()
 }
 
+/// Whether a version from the list may become a folder name: dotted numbers and letters (`1.2.0`, `0.3.0-beta.1`), nothing that
+/// climbs out of the add-on's folder. The id was checked from the start (`dir_of`), the version was joined as it came, so a list
+/// with `..\..` in it could have made the installer empty or replace another folder (reported privately).
+pub(crate) fn valid_version(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 64
+        && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
+        && v.split('.').all(|part| !part.is_empty())
+}
+
 /// The version of `id` that is installed, if one is.
 pub fn installed(id: &str) -> Option<Installed> {
     let d = dir_of(id)?;
     let i: Installed = serde_json::from_slice(&std::fs::read(d.join("installed.json")).ok()?).ok()?;
-    d.join(&i.version).join(&i.exe).is_file().then_some(i)
+    (valid_version(&i.version) && !i.exe.contains(['/', '\\', ':']) && d.join(&i.version).join(&i.exe).is_file()).then_some(i)
 }
 
 /// The folder name of an add-on's browser extension, beside its version folders.
@@ -375,6 +385,9 @@ fn download_within(body_limit: std::time::Duration, url: &str, to: &Path, total:
 /// `installed.json`, remove the older versions. Blocking.
 pub fn install(info: &AddonInfo, progress: &dyn Fn(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<Installed, String> {
     let file = info.file().ok_or_else(|| format!("no {} build of {}", arch(), info.name))?;
+    if !valid_version(&info.version) {
+        return Err(format!("the list names a version that is no plain version: {:?}", info.version));
+    }
     let dir = dir_of(&info.id).ok_or("no folder for add-ons")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let zip = dir.join(".download.zip");
@@ -446,6 +459,17 @@ pub static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_plain_versions_become_folder_names() {
+        for ok in ["1.2.0", "0.3.0-beta.1", "2026_12"] {
+            assert!(super::valid_version(ok), "{ok}");
+        }
+        for bad in ["", "..", "../x", r"..\..\x", "1..2", ".hidden", "1.2.", r"C:\x", "a/b", "1.2.0 "] {
+            assert!(!super::valid_version(bad), "{bad:?}");
+        }
+        assert!(!super::valid_version(&"9".repeat(65)), "a name of any length");
+    }
+
     use super::*;
 
     #[test]
