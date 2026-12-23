@@ -1190,6 +1190,7 @@ impl PropsView {
                 ],
             ));
         }
+        #[cfg(windows)]
         out.push(
             link_button(p, "win-props", L::ExternalLink, t!("Windows özellikleri (önceki sürümler ve diğerleri)…"))
                 .on_click(cx.listener(|v, _, _, _| v.windows_properties()))
@@ -1330,6 +1331,7 @@ impl PropsView {
                     .into_any_element(),
             );
         }
+        #[cfg(windows)]
         out.push(
             link_button(p, "win-props", L::ExternalLink, t!("Windows özellikleri (araçlar, donanım, kota)…"))
                 .on_click(cx.listener(|v, _, _, _| v.windows_properties()))
@@ -1795,7 +1797,15 @@ impl PropsView {
     }
 
     fn win_props_link(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        link_button(p, "win-props2", L::ExternalLink, t!("Windows özellikleri…")).on_click(cx.listener(|v, _, _, _| v.windows_properties())).into_any_element()
+        #[cfg(windows)]
+        {
+            link_button(p, "win-props2", L::ExternalLink, t!("Windows özellikleri…")).on_click(cx.listener(|v, _, _, _| v.windows_properties())).into_any_element()
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (p, cx);
+            div().into_any_element()
+        }
     }
 
     fn render_details(&self, p: &Palette) -> Vec<AnyElement> {

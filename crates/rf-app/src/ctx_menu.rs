@@ -565,10 +565,13 @@ impl FolderView {
                         }
                     });
                 };
+                #[cfg(windows)]
                 match open_row {
                     Some(ix) => v[ix] = v[ix].clone().side(L::ShieldCheck, t!("Yönetici olarak çalıştır"), true, run),
                     None => v.push(Item::action(t!("Yönetici olarak çalıştır"), icon(L::ShieldCheck), run)),
                 }
+                #[cfg(not(windows))]
+                let _ = run;
             }
         }
         if !items.is_empty() && items.iter().all(|p| rf_win::fileactions::is_font(p)) {
@@ -719,13 +722,14 @@ impl FolderView {
         if single_dir && mp.terminal && can_open_terminal(&target_dir) {
             v.push(Item::Separator);
             let d = target_dir.clone();
-            // "as administrator" is the row's side button, not a row of its own
-            let da = d.clone();
-            v.push(
-                Item::action(t!("Terminalde aç"), icon(L::SquareTerminal), move |_, _| open_terminal(d.clone()))
-                    .hint(crate::keymap_editor::menu_keys("Ctrl+Shift+`", cx))
-                    .side(L::ShieldCheck, t!("Terminalde yönetici olarak aç"), true, move |_, _| open_terminal_admin(da.clone())),
-            );
+            let mut term = Item::action(t!("Terminalde aç"), icon(L::SquareTerminal), move |_, _| open_terminal(d.clone()))
+                .hint(crate::keymap_editor::menu_keys("Ctrl+Shift+`", cx));
+            #[cfg(windows)]
+            {
+                let da = d.clone();
+                term = term.side(L::ShieldCheck, t!("Terminalde yönetici olarak aç"), true, move |_, _| open_terminal_admin(da.clone()));
+            }
+            v.push(term);
         }
         v.push(Item::Separator);
         v.push(Item::Sub { hint: (!full).then(|| "Shift".into()),
@@ -803,13 +807,14 @@ impl FolderView {
         v.push(Item::Separator);
         if can_open_terminal(dir) {
             let d = dir.to_path_buf();
-            // "as administrator" is the row's side button, not a row of its own
-            let da = d.clone();
-            v.push(
-                Item::action(t!("Terminalde aç"), icon(L::SquareTerminal), move |_, _| open_terminal(d.clone()))
-                    .hint(crate::keymap_editor::menu_keys("Ctrl+Shift+`", cx))
-                    .side(L::ShieldCheck, t!("Terminalde yönetici olarak aç"), true, move |_, _| open_terminal_admin(da.clone())),
-            );
+            let mut term = Item::action(t!("Terminalde aç"), icon(L::SquareTerminal), move |_, _| open_terminal(d.clone()))
+                .hint(crate::keymap_editor::menu_keys("Ctrl+Shift+`", cx));
+            #[cfg(windows)]
+            {
+                let da = d.clone();
+                term = term.side(L::ShieldCheck, t!("Terminalde yönetici olarak aç"), true, move |_, _| open_terminal_admin(da.clone()));
+            }
+            v.push(term);
         }
         // the folder organizer: only where the folder has rules
         if !self.is_search() && crate::organizer::has_rules_for(dir, cx) {

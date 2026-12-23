@@ -1347,44 +1347,47 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Kapalıyken diğer uygulamaların öğeleri menünün sonunda listelenir.")),
         sw("shell-sub", p, s.menu.shell_submenu, |s, v| s.menu.shell_submenu = v),
     ));
-    // Windows' pictures in the menus without the rest of the Explorer look (issue 407); in that look they are there already
-    if !s.windows_file_explorer_theme {
+    #[cfg(windows)]
+    {
+        // Windows' pictures in the menus without the rest of the Explorer look (issue 407); in that look they are there already
+        if !s.windows_file_explorer_theme {
+            v.push(card(
+                p,
+                L::Image,
+                t!("Menülerde Windows simgeleri"),
+                Some(t!("Sağ tık menülerinde Windows Dosya Gezgini'nin simgeleri, görünümün geri kalanı değişmeden")),
+                sw("menu-win-icons", p, s.menu_windows_icons, |s, v| s.menu_windows_icons = v),
+            ));
+        }
         v.push(card(
             p,
-            L::Image,
-            t!("Menülerde Windows simgeleri"),
-            Some(t!("Sağ tık menülerinde Windows Dosya Gezgini'nin simgeleri, görünümün geri kalanı değişmeden")),
-            sw("menu-win-icons", p, s.menu_windows_icons, |s, v| s.menu_windows_icons = v),
+            L::ListFilter,
+            t!("Aynı komut iki menüde de varsa klasik olanı göster"),
+            Some(t!("Bazı uygulamalar (NanaZip gibi) komutlarını hem Windows 11'in yeni menüsüne hem klasik menüye ekler; menüde yalnızca biri gösterilir. Kapalıyken yeni menüdeki, açıkken klasik menüdeki kalır.")),
+            sw("classic-cmds", p, s.menu.prefer_classic_commands, |s, v| s.menu.prefer_classic_commands = v),
+        ));
+        v.push(card(
+            p,
+            L::Menu,
+            t!("Her zaman klasik Windows menüsü"),
+            Some(t!("Sağ tık, rustyfiles'ın menüsü yerine Windows'un klasik menüsünü açar (Shift+sağ tıkın açtığı)")),
+            sw("always-classic", p, s.menu.always_classic, |s, v| s.menu.always_classic = v),
+        ));
+        v.push(card(
+            p,
+            L::Clock,
+            t!("Son kullanılanlarda rustyfiles menüsü"),
+            Some(t!("Giriş sayfasındaki son kullanılan öğelere sağ tıklayınca Windows'un menüsü yerine rustyfiles'ın menüsü açılır")),
+            sw("home-recent-menu", p, s.menu.home_recent_own_menu, |s, v| s.menu.home_recent_own_menu = v),
+        ));
+        v.push(card(
+            p,
+            L::Zap,
+            t!("Menüyü önceden hazırla"),
+            Some(t!("İşaretçi bir öğenin üzerinde durunca menüsü arka planda hazırlanır; sağ tık onu hemen açar. Windows'un kabuk uzantıları sağ tıklanmayan öğeler için de çalışır.")),
+            sw("prepare-menu", p, s.menu.prepare_on_hover, |s, v| s.menu.prepare_on_hover = v),
         ));
     }
-    v.push(card(
-        p,
-        L::ListFilter,
-        t!("Aynı komut iki menüde de varsa klasik olanı göster"),
-        Some(t!("Bazı uygulamalar (NanaZip gibi) komutlarını hem Windows 11'in yeni menüsüne hem klasik menüye ekler; menüde yalnızca biri gösterilir. Kapalıyken yeni menüdeki, açıkken klasik menüdeki kalır.")),
-        sw("classic-cmds", p, s.menu.prefer_classic_commands, |s, v| s.menu.prefer_classic_commands = v),
-    ));
-    v.push(card(
-        p,
-        L::Menu,
-        t!("Her zaman klasik Windows menüsü"),
-        Some(t!("Sağ tık, rustyfiles'ın menüsü yerine Windows'un klasik menüsünü açar (Shift+sağ tıkın açtığı)")),
-        sw("always-classic", p, s.menu.always_classic, |s, v| s.menu.always_classic = v),
-    ));
-    v.push(card(
-        p,
-        L::Clock,
-        t!("Son kullanılanlarda rustyfiles menüsü"),
-        Some(t!("Giriş sayfasındaki son kullanılan öğelere sağ tıklayınca Windows'un menüsü yerine rustyfiles'ın menüsü açılır")),
-        sw("home-recent-menu", p, s.menu.home_recent_own_menu, |s, v| s.menu.home_recent_own_menu = v),
-    ));
-    v.push(card(
-        p,
-        L::Zap,
-        t!("Menüyü önceden hazırla"),
-        Some(t!("İşaretçi bir öğenin üzerinde durunca menüsü arka planda hazırlanır; sağ tık onu hemen açar. Windows'un kabuk uzantıları sağ tıklanmayan öğeler için de çalışır.")),
-        sw("prepare-menu", p, s.menu.prepare_on_hover, |s, v| s.menu.prepare_on_hover = v),
-    ));
 
     v.push(section(p, t!("Kaydırma")));
     v.push(card(p, L::ChevronsUpDown, t!("Akıcı kaydırma"), None, sw("smooth", p, s.smooth_scroll, |s, v| s.smooth_scroll = v)));
@@ -2231,6 +2234,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         )));
     }
     // HyperGlass look, right under the backdrop card (index 3) while Glass is the material
+    #[cfg(windows)]
     if s.backdrop_in_use() == BackdropPref::Glass || crate::glass::forced() {
         v.insert(3, (AppearanceGroup::Theme, hyperglass_card(p, s, cx)));
     }
@@ -2577,6 +2581,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 ),
             ));
             // Windows' own pictures, as in the Explorer look (issue 382)
+            #[cfg(windows)]
             if !explorer {
                 rows.push(sub(
                     &pp,
@@ -2984,51 +2989,54 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ));
     v.push(card(p, L::FileType, t!("Dosya uzantılarını göster"), None, sw("ext", p, s.show_extensions, |s, v| s.show_extensions = v)));
     v.push(card(p, L::Image, t!("Küçük resimleri göster"), None, sw("thumbs", p, s.show_thumbnails, |s, v| s.show_thumbnails = v)));
-    let placeholder_choices = || {
-        vec![
-            (PlaceholderIconsPref::Off, t!("Kapalı").into()),
-            (PlaceholderIconsPref::Folders, t!("Yalnızca klasörler").into()),
-            (PlaceholderIconsPref::Files, t!("Yalnızca dosyalar").into()),
-            (PlaceholderIconsPref::All, t!("Dosyalar ve klasörler").into()),
-        ]
-    };
-    let preview_placeholder = s.windows_preview_icons;
-    v.push(expander(
-        "win-icons",
-        p,
-        L::Image,
-        t!("Yüklenirken Windows simgeleri"),
-        Some(t!("Bir öğenin kendi resmi gelene kadar ve önizleme bölmesinde, rustyfiles'ın simgeleri yerine Windows'un o türün simgesi gösterilir (klasörün, dosya türünün, kişiselleştirilmiş simgenin)")),
-        Some(dropdown("win-icons", p, s.windows_placeholder_icons, placeholder_choices(), |s, v| s.windows_placeholder_icons = v)),
-        move || {
-            vec![sub(
-                &pp,
-                t!("Önizleme paneli"),
-                Some(t!("Önizleme panelinde küçük resmi olmayan öğeler için Windows simgeleri")),
-                dropdown(
-                    "win-preview-icons",
+    #[cfg(windows)]
+    {
+        let placeholder_choices = || {
+            vec![
+                (PlaceholderIconsPref::Off, t!("Kapalı").into()),
+                (PlaceholderIconsPref::Folders, t!("Yalnızca klasörler").into()),
+                (PlaceholderIconsPref::Files, t!("Yalnızca dosyalar").into()),
+                (PlaceholderIconsPref::All, t!("Dosyalar ve klasörler").into()),
+            ]
+        };
+        let preview_placeholder = s.windows_preview_icons;
+        v.push(expander(
+            "win-icons",
+            p,
+            L::Image,
+            t!("Yüklenirken Windows simgeleri"),
+            Some(t!("Bir öğenin kendi resmi gelene kadar ve önizleme bölmesinde, rustyfiles'ın simgeleri yerine Windows'un o türün simgesi gösterilir (klasörün, dosya türünün, kişiselleştirilmiş simgenin)")),
+            Some(dropdown("win-icons", p, s.windows_placeholder_icons, placeholder_choices(), |s, v| s.windows_placeholder_icons = v)),
+            move || {
+                vec![sub(
                     &pp,
-                    preview_placeholder,
-                    vec![
-                        (None, t!("Yukarıdakiyle aynı").into()),
-                        (Some(PlaceholderIconsPref::Off), t!("Kapalı").into()),
-                        (Some(PlaceholderIconsPref::Folders), t!("Yalnızca klasörler").into()),
-                        (Some(PlaceholderIconsPref::Files), t!("Yalnızca dosyalar").into()),
-                        (Some(PlaceholderIconsPref::All), t!("Dosyalar ve klasörler").into()),
-                    ],
-                    |s, v| s.windows_preview_icons = v,
-                ),
-            )]
-        },
-        cx,
-    ));
-    v.push(card(
-        p,
-        L::BadgeCheck,
-        t!("Diğer programların simge işaretlerini göster"),
-        Some(t!("Google Drive, OneDrive, TortoiseGit gibi programların Gezgin'de simgelerin köşesine koyduğu durum işaretleri.")),
-        sw("overlays", p, s.show_overlays, |s, v| s.show_overlays = v),
-    ));
+                    t!("Önizleme paneli"),
+                    Some(t!("Önizleme panelinde küçük resmi olmayan öğeler için Windows simgeleri")),
+                    dropdown(
+                        "win-preview-icons",
+                        &pp,
+                        preview_placeholder,
+                        vec![
+                            (None, t!("Yukarıdakiyle aynı").into()),
+                            (Some(PlaceholderIconsPref::Off), t!("Kapalı").into()),
+                            (Some(PlaceholderIconsPref::Folders), t!("Yalnızca klasörler").into()),
+                            (Some(PlaceholderIconsPref::Files), t!("Yalnızca dosyalar").into()),
+                            (Some(PlaceholderIconsPref::All), t!("Dosyalar ve klasörler").into()),
+                        ],
+                        |s, v| s.windows_preview_icons = v,
+                    ),
+                )]
+            },
+            cx,
+        ));
+        v.push(card(
+            p,
+            L::BadgeCheck,
+            t!("Diğer programların simge işaretlerini göster"),
+            Some(t!("Google Drive, OneDrive, TortoiseGit gibi programların Gezgin'de simgelerin köşesine koyduğu durum işaretleri.")),
+            sw("overlays", p, s.show_overlays, |s, v| s.show_overlays = v),
+        ));
+    }
     v.push(card(p, L::SquareCheck, t!("Seçerken onay kutularını göster"), None, sw("checkboxes", p, s.show_checkboxes, |s, v| s.show_checkboxes = v)));
 
     v.push(section(p, t!("Davranışlar")));
@@ -3218,6 +3226,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Bir arşiv yeni bir klasöre çıkarılınca o klasör yeni sekmede açılır")),
         sw("open-extracted", p, s.open_after_extract, |s, v| s.open_after_extract = v),
     ));
+    #[cfg(windows)]
     v.push(card(
         p,
         L::Search,
@@ -3305,6 +3314,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Boyut sütunu klasörler için dosya boyutlarının toplamı yerine kümelere yuvarlanmış boyutu gösterir; sıralama da buna göre yapılır")),
         sw("folder-on-disk", p, s.folder_size_on_disk, |s, v| s.folder_size_on_disk = v),
     ));
+    #[cfg(windows)]
     v.push(card(
         p,
         L::Search,
@@ -3701,23 +3711,53 @@ fn git_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
 /// The text editors a file can be edited in with F4 (or the toolbar's "Edit"): Notepad, the usual ones that are installed, the code
 /// editors found for "Open in editor", or any program through "Browse".
 fn text_editor_card(p: &Palette, s: &Settings, code_editors: &[rf_win::editors::Editor]) -> AnyElement {
-    // (looked for once: a few files in the programs folders)
-    static FOUND: std::sync::OnceLock<Vec<(&'static str, String)>> = std::sync::OnceLock::new();
-    let found = FOUND.get_or_init(|| {
-        let roots: Vec<std::path::PathBuf> = ["ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(std::env::var_os).map(std::path::PathBuf::from).collect();
-        let mut out = Vec::new();
-        for (name, rel) in [("Notepad++", r"Notepad++\notepad++.exe"), ("Sublime Text", r"Sublime Text\sublime_text.exe"), ("Sublime Text 3", r"Sublime Text 3\sublime_text.exe")] {
-            if let Some(exe) = roots.iter().map(|r| r.join(rel)).find(|p| p.is_file()) {
-                out.push((name, exe.display().to_string()));
+    #[cfg(windows)]
+    let (mut choices, auto_label) = {
+        static FOUND: std::sync::OnceLock<Vec<(&'static str, String)>> = std::sync::OnceLock::new();
+        let found = FOUND.get_or_init(|| {
+            let roots: Vec<std::path::PathBuf> = ["ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(std::env::var_os).map(std::path::PathBuf::from).collect();
+            let mut out = Vec::new();
+            for (name, rel) in [("Notepad++", r"Notepad++\notepad++.exe"), ("Sublime Text", r"Sublime Text\sublime_text.exe"), ("Sublime Text 3", r"Sublime Text 3\sublime_text.exe")] {
+                if let Some(exe) = roots.iter().map(|r| r.join(rel)).find(|p| p.is_file()) {
+                    out.push((name, exe.display().to_string()));
+                }
             }
-        }
-        out
-    });
-    let mut choices: Vec<(String, String)> = vec![("Notepad".to_string(), "notepad.exe".to_string())];
-    choices.extend(found.iter().map(|(n, e)| (n.to_string(), e.clone())));
+            out
+        });
+        let mut c: Vec<(String, String)> = vec![("Notepad".to_string(), "notepad.exe".to_string())];
+        c.extend(found.iter().map(|(n, e)| (n.to_string(), e.clone())));
+        (c, t!("Otomatik: Not Defteri").to_string())
+    };
+    #[cfg(not(windows))]
+    let (mut choices, auto_label) = {
+        static FOUND: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+        let found = FOUND.get_or_init(|| {
+            let path_var = std::env::var_os("PATH").unwrap_or_default();
+            let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path_var).collect();
+            let candidates = [
+                ("OrionPad", "orionpad"),
+                ("Kate", "kate"),
+                ("KWrite", "kwrite"),
+                ("Gedit", "gedit"),
+                ("Mousepad", "mousepad"),
+                ("VS Code", "code"),
+                ("VSCodium", "codium"),
+                ("Sublime Text", "subl"),
+                ("Neovim", "nvim"),
+            ];
+            let mut out = Vec::new();
+            for (name, bin) in candidates {
+                if dirs.iter().any(|d| d.join(bin).is_file()) {
+                    out.push((name.to_string(), bin.to_string()));
+                }
+            }
+            out
+        });
+        (found.clone(), t!("Otomatik").to_string())
+    };
     choices.extend(code_editors.iter().map(|e| (e.name.to_string(), e.exe.display().to_string())));
     let label = if s.text_editor_path.is_empty() {
-        t!("Otomatik: Not Defteri").to_string()
+        auto_label
     } else {
         choices.iter().find(|(_, e)| e.eq_ignore_ascii_case(&s.text_editor_path)).map_or_else(|| s.text_editor_path.clone(), |(n, _)| n.clone())
     };
@@ -3745,9 +3785,24 @@ fn text_editor_card(p: &Palette, s: &Settings, code_editors: &[rf_win::editors::
 
 /// "Open in Terminal" starts this program (issue 224): the usual ones as buttons, any other one through "Browse".
 fn terminal_card(p: &Palette, s: &Settings) -> AnyElement {
+    #[cfg(windows)]
     const KNOWN: &[(&str, &str)] = &[("wt.exe", "Windows Terminal"), ("pwsh.exe", "PowerShell 7"), ("powershell.exe", "Windows PowerShell"), ("cmd.exe", "cmd")];
+    #[cfg(not(windows))]
+    const KNOWN: &[(&str, &str)] = &[
+        ("foot", "Foot"),
+        ("konsole", "Konsole"),
+        ("kitty", "Kitty"),
+        ("alacritty", "Alacritty"),
+        ("wezterm", "WezTerm"),
+        ("gnome-terminal", "GNOME Terminal"),
+        ("xfce4-terminal", "XFCE Terminal"),
+        ("xterm", "XTerm"),
+    ];
     let label = if s.terminal_path.is_empty() {
-        t!("Otomatik: Windows Terminal, yoksa PowerShell").to_string()
+        #[cfg(windows)]
+        { t!("Otomatik: Windows Terminal, yoksa PowerShell").to_string() }
+        #[cfg(not(windows))]
+        { t!("Otomatik").to_string() }
     } else {
         KNOWN.iter().find(|(exe, _)| exe.eq_ignore_ascii_case(&s.terminal_path)).map_or_else(|| s.terminal_path.clone(), |(_, name)| name.to_string())
     };
@@ -3814,22 +3869,26 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             }
         }),
     )];
-    // QuickLook instead (asked on Discord): shown with DirectLook off too, as that is how it is meant to be used
-    let ql = s.space_quicklook;
-    v.push(card(
-        p,
-        L::ScanEye,
-        t!("Boşluk QuickLook'u açsın"),
-        Some(if crate::quicklook::installed() {
-            t!("Dosyalar QuickLook'a gönderilir ve açık önizleme seçimi izler. DirectLook'u yukarıdan kapatabilirsiniz.")
-        } else {
-            t!("QuickLook kurulu değil: Microsoft Store'dan ya da GitHub'dan (QL-Win/QuickLook) kurulabilir.")
-        }),
-        switch("space-ql", p, ql, move |_, cx| settings::update(cx, |s| s.space_quicklook = !ql)),
-    ));
+    // QuickLook instead (asked on Discord): Windows-only
+    #[cfg(windows)]
+    {
+        let ql = s.space_quicklook;
+        v.push(card(
+            p,
+            L::ScanEye,
+            t!("Boşluk QuickLook'u açsın"),
+            Some(if crate::quicklook::installed() {
+                t!("Dosyalar QuickLook'a gönderilir ve açık önizleme seçimi izler. DirectLook'u yukarıdan kapatabilirsiniz.")
+            } else {
+                t!("QuickLook kurulu değil: Microsoft Store'dan ya da GitHub'dan (QL-Win/QuickLook) kurulabilir.")
+            }),
+            switch("space-ql", p, ql, move |_, cx| settings::update(cx, |s| s.space_quicklook = !ql)),
+        ));
+    }
     if !enabled {
         return v;
     }
+    #[cfg(windows)]
     v.push(card(
         p,
         L::Monitor,
@@ -3848,6 +3907,7 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             }
         }),
     ));
+    #[cfg(windows)]
     if l.look_system_wide && !l.look_ignore_quicklook && crate::look::system::quicklook_running() {
         v.push(card(
             p,
@@ -3863,6 +3923,7 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let _ = cx;
     v.extend([
         section(p, t!("Pencere")),
+        #[cfg(windows)]
         card(
             p,
             L::Layers,
@@ -3882,7 +3943,9 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             ),
         ),
         card(p, L::PictureInPicture, t!("Her zaman üstte"), None, lsw("look-top", p, l.look_topmost, |s, v| s.look_topmost = v)),
+        #[cfg(windows)]
         card(p, L::PanelBottom, t!("Görev çubuğunda göster"), None, lsw("look-taskbar", p, l.look_show_in_taskbar, |s, v| s.look_show_in_taskbar = v)),
+        #[cfg(windows)]
         card(
             p,
             L::AppWindow,
@@ -3890,6 +3953,7 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             Some(t!("rustyfiles arka planda çalışırken gösterilmez: tek simge rustyfiles'ınkidir")),
             lsw("look-tray", p, l.look_tray_icon, |s, v| s.look_tray_icon = v),
         ),
+        #[cfg(windows)]
         card(p, L::MousePointerClick, t!("Açılınca pencereyi odakla"), Some(t!("Kapalıyken klavye Explorer'da kalır: oklarla dosyalar arasında gezinilir")), lsw("look-focus", p, l.look_focus_on_open, |s, v| s.look_focus_on_open = v)),
         card(p, L::CircleX, t!("Başka pencereye geçince kapat"), Some(t!("Sabitlenmiş pencereler açık kalır")), lsw("look-lostfocus", p, l.look_close_on_lost_focus, |s, v| s.look_close_on_lost_focus = v)),
         card(p, L::Zap, t!("Geçiş animasyonu"), None, lsw("look-transition", p, l.look_transition, |s, v| s.look_transition = v)),
@@ -4037,6 +4101,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let has_dll = std::env::current_exe().is_ok_and(|e| e.with_file_name(rf_win::dialog_reg::DLL_NAME).exists());
     // while rustyfiles is the default file manager: archives can be given to it too (only the
     // user can pick the default app, in Windows' own page)
+    #[cfg(windows)]
     let archives = dfm_on.then(|| {
         card(
             p,
@@ -4051,16 +4116,22 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             }),
         )
     });
+    #[cfg(not(windows))]
+    let archives: Option<AnyElement> = None;
     let mut out = vec![
         link_row(p, "export", L::Upload, t!("Ayarları dışa aktar"), None, |window, cx| pick_into(window, cx, t!("Ayarları dışa aktar"), PickTarget::Export)),
         link_row(p, "import", L::Download, t!("Ayarları içe aktar"), None, |window, cx| pick_into(window, cx, t!("Ayarları içe aktar"), PickTarget::Import)),
         link_row(p, "edit-file", L::FilePen, t!("Ayar dosyasını düzenle"), Some(t!("settings.toml metin düzenleyicide açılır")), |_, _| {
             if let Some(path) = settings::path() {
                 std::thread::spawn(move || {
+                    #[cfg(windows)]
                     let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
+                    #[cfg(not(windows))]
+                    let _ = rf_win::shell::open(&path);
                 });
             }
         }),
+        #[cfg(windows)]
         card(
             p,
             L::Power,
@@ -4129,6 +4200,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             sw("fast-ops", p, s.fast_file_ops, |s, v| s.fast_file_ops = v),
         ),
         disk_kinds(p, s, cx),
+        #[cfg(windows)]
         card(
             p,
             L::Trash,
@@ -4136,6 +4208,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             Some(t!("NTFS sürücülerde silinen öğeler Geri Dönüşüm Kutusu'na tek adımda taşınır (20.000 dosya bir saniyeden kısa). Kapalıyken Windows'un motoru kullanılır.")),
             sw("fast-recycle", p, s.fast_recycle, |s, v| s.fast_recycle = v),
         ),
+        #[cfg(windows)]
         card(
             p,
             L::SquareTerminal,
@@ -4776,7 +4849,7 @@ fn pick_into(_window: &mut Window, cx: &mut App, title: &str, target: PickTarget
         let r = match kind {
             0 => pick(owner, &title, Pick::File { filters: &f(&images) }),
             1 | 4 | 5 | 6 => pick(owner, &title, Pick::File { filters: &f(&exe) }),
-            2 => pick(owner, &title, Pick::Save { filters: &f(&toml), default_name: "rustyfiles-ayarlar.toml" }),
+            2 => pick(owner, &title, Pick::Save { filters: &f(&toml), default_name: "orionfiles-settings.toml" }),
             _ => pick(owner, &title, Pick::File { filters: &f(&toml) }),
         };
         let _ = tx.send(r);
