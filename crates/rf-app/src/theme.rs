@@ -235,38 +235,74 @@ impl Palette {
     }
 
     pub fn dark() -> Self {
-        let accent = system_accent().map(|a| a.light2()).unwrap_or(0x60CDFF);
-        Self {
-            dark: true,
-            // a neutral wash over Mica: keeps its depth but tames a strongly colored wallpaper
-            // (a red desktop made the whole window look red)
-            window_bg: hexa(0x202020, 0.40),
-            titlebar_bg: hexa(0x1C1C1C, 0.0),
-            sidebar_bg: hexa(0x000000, 0.0),
-            // darker than Fluent's LayerFill (#3A3A3A 30%), close to Explorer's content pane
-            // (~#1B1B1B over Mica): calmer, less desktop tint behind the files
-            content_bg: hexa(0x141414, 0.45),
-            address_bg: hexa(0x000000, 0.0),
-            toolbar_bg: hexa(0x000000, 0.0),
-            card_bg: hex(0x2C2C2C),
-            bar_bg: hexa(0x2C2C2C, 0.0),
-            tile_bg: hexa(0xFFFFFF, 0.0512),
-            tile_hover: hexa(0xFFFFFF, 0.0837),
-            border: hexa(0xFFFFFF, 0.08),
-            divider: hexa(0xFFFFFF, 0.07),
-            text: hexa(0xFFFFFF, 0.94),
-            text_secondary: hexa(0xFFFFFF, 0.70),
-            text_tertiary: hexa(0xFFFFFF, 0.46),
-            accent: hex(accent),
-            // Fluent: text on a light accent fill is dark
-            accent_text: hexa(0x000000, 0.90),
-            hover: hexa(0xFFFFFF, 0.06),
-            pressed: hexa(0xFFFFFF, 0.10),
-            selection: hexa(0xFFFFFF, 0.085),
-            selection_border: hexa(accent, 0.55),
-            tab_active: hexa(0xFFFFFF, 0.06),
-            danger: hex(0xFF99A4),
-            liquid: false,
+        #[cfg(target_os = "linux")]
+        {
+            // Orion OS Obsidian Glass / Cyber Neon palette — sleek deep navy-obsidian surfaces,
+            // crisp subtle cyan-tinted borders, and Orion Cyber Cyan accent (#00E5FF) by default.
+            let accent = system_accent().map(|a| a.light2()).unwrap_or(0x00E5FF);
+            return Self {
+                dark: true,
+                window_bg: hex(0x070B14),
+                titlebar_bg: hex(0x070B14),
+                sidebar_bg: hex(0x090F1D),
+                content_bg: hex(0x0B1120),
+                address_bg: hex(0x0F182B),
+                toolbar_bg: hex(0x090F1D),
+                card_bg: hex(0x0E1628),
+                bar_bg: hex(0x090F1D),
+                tile_bg: hexa(0x131F38, 0.85),
+                tile_hover: hexa(0x1A2A4A, 0.92),
+                border: hexa(0x6ED2FF, 0.16),
+                divider: hexa(0x6ED2FF, 0.10),
+                text: hex(0xF1F6FF),
+                text_secondary: hex(0x9FB4CE),
+                text_tertiary: hex(0x667D9E),
+                accent: hex(accent),
+                accent_text: hex(0x050914),
+                hover: hexa(accent, 0.09),
+                pressed: hexa(accent, 0.16),
+                selection: hexa(accent, 0.16),
+                selection_border: hexa(accent, 0.55),
+                tab_active: hexa(0x14223D, 0.95),
+                danger: hex(0xFB7185),
+                liquid: false,
+            };
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let accent = system_accent().map(|a| a.light2()).unwrap_or(0x60CDFF);
+            Self {
+                dark: true,
+                // a neutral wash over Mica: keeps its depth but tames a strongly colored wallpaper
+                // (a red desktop made the whole window look red)
+                window_bg: hexa(0x202020, 0.40),
+                titlebar_bg: hexa(0x1C1C1C, 0.0),
+                sidebar_bg: hexa(0x000000, 0.0),
+                // darker than Fluent's LayerFill (#3A3A3A 30%), close to Explorer's content pane
+                // (~#1B1B1B over Mica): calmer, less desktop tint behind the files
+                content_bg: hexa(0x141414, 0.45),
+                address_bg: hexa(0x000000, 0.0),
+                toolbar_bg: hexa(0x000000, 0.0),
+                card_bg: hex(0x2C2C2C),
+                bar_bg: hexa(0x2C2C2C, 0.0),
+                tile_bg: hexa(0xFFFFFF, 0.0512),
+                tile_hover: hexa(0xFFFFFF, 0.0837),
+                border: hexa(0xFFFFFF, 0.08),
+                divider: hexa(0xFFFFFF, 0.07),
+                text: hexa(0xFFFFFF, 0.94),
+                text_secondary: hexa(0xFFFFFF, 0.70),
+                text_tertiary: hexa(0xFFFFFF, 0.46),
+                accent: hex(accent),
+                // Fluent: text on a light accent fill is dark
+                accent_text: hexa(0x000000, 0.90),
+                hover: hexa(0xFFFFFF, 0.06),
+                pressed: hexa(0xFFFFFF, 0.10),
+                selection: hexa(0xFFFFFF, 0.085),
+                selection_border: hexa(accent, 0.55),
+                tab_active: hexa(0xFFFFFF, 0.06),
+                danger: hex(0xFF99A4),
+                liquid: false,
+            }
         }
     }
 
@@ -302,8 +338,14 @@ impl Palette {
             apply_explorer_light(&mut p, window.is_window_active(), material);
         }
         if crate::settings::solid_backdrop() {
-            // "Solid" material: Windows 11's plain window color instead of Mica
-            p.window_bg = if p.dark { hex(0x202020) } else { hex(0xF3F3F3) };
+            #[cfg(target_os = "linux")]
+            {
+                p.window_bg = if p.dark { hex(0x070B14) } else { hex(0xF3F3F3) };
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                p.window_bg = if p.dark { hex(0x202020) } else { hex(0xF3F3F3) };
+            }
         }
         // the user's theme folder: its colours over these (issues 93 and 94)
         crate::themes::apply(&mut p);

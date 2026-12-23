@@ -50,6 +50,8 @@ pub fn size_cache() -> &'static rf_win::foldersize::FolderSizeCache {
 pub struct Preview {
     target: Option<(PathBuf, Entry)>,
     text: Option<(PathBuf, SharedString)>,
+    pdf_preview: Option<(PathBuf, std::sync::Arc<RenderImage>, u32)>,
+    _pdf_task: Option<Task<()>>,
     folder_size: Option<(PathBuf, Option<rf_win::foldersize::FolderSize>)>,
     /// Media/document properties (duration, resolution, …) for the current target.
     media: Option<(PathBuf, Vec<(&'static str, String)>)>,
@@ -218,9 +220,34 @@ fn is_rich(e: &Entry) -> bool {
     matches!(icons::category(e), Category::Image | Category::Video | Category::Audio | Category::Pdf | Category::Document | Category::Spreadsheet)
 }
 
+fn is_pdf(e: &Entry) -> bool {
+    matches!(icons::category(e), Category::Pdf) || e.ext.eq_ignore_ascii_case("pdf")
+}
+
 fn is_text_like(e: &Entry) -> bool {
-    matches!(icons::category(e), Category::Code | Category::Text)
-        || matches!(&*e.ext, "csv" | "gitignore" | "env" | "editorconfig" | "gitattributes" | "srt")
+    if matches!(icons::category(e), Category::Code | Category::Text) {
+        return true;
+    }
+    if matches!(
+        e.ext.to_ascii_lowercase().as_str(),
+        "md" | "markdown" | "mdx" | "rst" | "txt" | "nfo" | "log"
+            | "xml" | "xsl" | "xslt" | "xsd" | "plist" | "svg" | "rss" | "atom"
+            | "json" | "jsonc" | "jsonl" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf" | "properties"
+            | "csv" | "tsv" | "diff" | "patch" | "srt" | "vtt" | "ass" | "sub"
+            | "html" | "htm" | "xhtml" | "css" | "scss" | "sass" | "less"
+            | "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "vue" | "svelte"
+            | "sh" | "bash" | "zsh" | "fish" | "ksh" | "csh"
+            | "py" | "rs" | "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "go" | "java" | "kt" | "rb" | "php" | "lua" | "pl" | "r" | "sql" | "qml" | "nix" | "zig" | "swift" | "dart"
+            | "desktop" | "service" | "socket" | "timer" | "mount" | "target" | "rules"
+            | "cmake" | "mk" | "gradle" | "gitignore" | "gitattributes" | "gitmodules" | "editorconfig" | "env" | "dockerfile"
+    ) {
+        return true;
+    }
+    let lower = e.name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "makefile" | "gnumakefile" | "dockerfile" | "license" | "copying" | "readme" | "changelog" | "authors" | "notice" | ".bashrc" | ".profile" | ".zshrc" | ".bash_profile" | ".gitconfig" | ".vimrc" | "fstab" | "hosts" | "resolv.conf"
+    )
 }
 
 impl Preview {
@@ -236,6 +263,8 @@ impl Preview {
         Self {
             target: None,
             text: None,
+            pdf_preview: None,
+            _pdf_task: None,
             folder_size: None,
             media: None,
             _media_task: None,
@@ -1162,7 +1191,35 @@ impl Preview {
                 }
             }
         }
+        if let Some((_, old_pdf, _)) = self.pdf_preview.take() {
+            self.pending_drops.push(old_pdf);
+        }
+        self._pdf_task = None;
         if let Some((path, e)) = &self.target {
+            if !e.is_dir() && is_pdf(e) && e.size > 0 && !e.is_cloud_placeholder() && !in_archive {
+                let p_target = path.clone();
+                let p_bg = path.clone();
+                let work = cx.background_spawn(async move {
+                    let pdf = rf_win::look::pdf::Pdf::open(&p_bg, None).ok()?;
+                    let pages = pdf.page_count();
+                    let bgra = pdf.render(0, 720).ok()?;
+                    let img = crate::image_cache::to_render_image(&bgra)?;
+                    Some((img, pages))
+                });
+                self._pdf_task = Some(cx.spawn(async move |this, cx| {
+                    let rendered = work.await;
+                    let _ = this.update(cx, |v, cx| {
+                        if v.target.as_ref().is_some_and(|(tp, _)| *tp == p_target) {
+                            if let Some((img, pages)) = rendered {
+                                if let Some((_, old, _)) = v.pdf_preview.replace((p_target, img, pages)) {
+                                    v.pending_drops.push(old);
+                                }
+                                cx.notify();
+                            }
+                        }
+                    });
+                }));
+            }
             if !e.is_dir() && is_text_like(e) && e.size > 0 && !e.is_cloud_placeholder() && (!in_archive || e.size <= crate::archive_view::PREVIEW_EXTRACT_MAX) {
                 let path = path.clone();
                 let p2 = path.clone();
@@ -1401,9 +1458,38 @@ impl Render for Preview {
                 .into_any_element()
         };
         // a text file whose text is shown: no big type icon above it, the text takes the room (issue 800)
-        let text_only = !playable && !icons::has_thumbnail(&e) && self.text.as_ref().is_some_and(|(tp, _)| *tp == path);
+        let pdf_hit = self.pdf_preview.as_ref().filter(|(tp, _, _)| *tp == path).map(|(_, img, pages)| (img.clone(), *pages));
+        let text_only = !playable && pdf_hit.is_none() && !icons::has_thumbnail(&e) && self.text.as_ref().is_some_and(|(tp, _)| *tp == path);
         col = col
-            .when(!text_only, |c| c.child(visual_box))
+            .when_some(pdf_hit.clone(), |c, (pdf_img, pages)| {
+                c.child(
+                    v_flex()
+                        .w_full()
+                        .gap_1p5()
+                        .items_center()
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(340.))
+                                .p_1p5()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(theme::RADIUS)
+                                .bg(p.tile_bg)
+                                .border_1()
+                                .border_color(p.border)
+                                .child(img(pdf_img).max_w_full().max_h_full().object_fit(ObjectFit::Contain)),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.text_secondary)
+                                .child(format!("PDF · 1 / {pages}")),
+                        ),
+                )
+            })
+            .when(!text_only && pdf_hit.is_none(), |c| c.child(visual_box))
             .when(playable, |c| c.child(self.render_player_bar(&p, video, cx)))
             .child(
                 div()
