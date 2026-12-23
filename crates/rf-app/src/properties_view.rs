@@ -1002,23 +1002,32 @@ impl PropsView {
     /// Windows' "Open with" chooser for the type; the new default shows when it closes.
     fn change_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.single().map(Path::to_path_buf) else { return };
-        let owner = Self::hwnd(window);
-        let (tx, rx) = futures::channel::oneshot::channel();
-        rf_win::sta::run(move |_| {
-            let _ = rf_win::shell::open_with_dialog(owner, &p);
-            let _ = tx.send(rf_win::fileinfo::opens_with(&p));
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(app) = rx.await {
-                let _ = this.update(cx, |v, cx| {
-                    if let Some(Ok(i)) = &mut v.info {
-                        i.opens_with = app;
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        #[cfg(target_os = "linux")]
+        {
+            let _ = window;
+            crate::open_with_dialog::open(vec![p], cx);
+            return;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let owner = Self::hwnd(window);
+            let (tx, rx) = futures::channel::oneshot::channel();
+            rf_win::sta::run(move |_| {
+                let _ = rf_win::shell::open_with_dialog(owner, &p);
+                let _ = tx.send(rf_win::fileinfo::opens_with(&p));
+            });
+            cx.spawn(async move |this, cx| {
+                if let Ok(app) = rx.await {
+                    let _ = this.update(cx, |v, cx| {
+                        if let Some(Ok(i)) = &mut v.info {
+                            i.opens_with = app;
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
     }
 
     /// Windows' "Change Icon" dialog; `apply` takes the choice to the shortcut or the folder.

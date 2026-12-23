@@ -30,6 +30,7 @@ pub mod listing;
 pub mod look;
 pub mod memory;
 pub mod openrules;
+pub mod openwith;
 pub mod organize;
 pub mod osver;
 pub mod ownfolder;

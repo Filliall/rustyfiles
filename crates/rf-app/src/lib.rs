@@ -47,6 +47,8 @@ mod layouts;
 pub mod look;
 mod image_cache;
 mod open_rules_page;
+#[cfg(target_os = "linux")]
+pub(crate) mod open_with_dialog;
 mod ops;
 mod multi_rename;
 mod organizer;

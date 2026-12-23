@@ -403,6 +403,50 @@ impl FolderView {
         }
         if has_files {
             let icon = icon(L::LayoutGrid);
+            #[cfg(target_os = "linux")]
+            {
+                let sel_paths = items.to_vec();
+                let mut sub_items: Vec<Item> = Vec::new();
+                if let Some(first) = sel_paths.first() {
+                    let (_mime, apps) = rf_win::openwith::list_apps(first);
+                    for app in apps.into_iter().filter(|a| a.recommended).take(6) {
+                        let label = if app.is_default {
+                            format!("{} (Padrão)", app.name)
+                        } else {
+                            app.name.clone()
+                        };
+                        let paths_run = sel_paths.clone();
+                        sub_items.push(Item::action(label, MenuIcon::Lucide(L::AppWindow), move |_, _| {
+                            let app = app.clone();
+                            let paths_run = paths_run.clone();
+                            std::thread::spawn(move || {
+                                if let Err(e) = rf_win::openwith::launch(&app, &paths_run) {
+                                    log::warn!("openwith launch: {e:#}");
+                                }
+                            });
+                        }));
+                    }
+                }
+                if !sub_items.is_empty() {
+                    sub_items.push(Item::Separator);
+                }
+                let dlg_paths = sel_paths.clone();
+                sub_items.push(Item::action("Escolher outro aplicativo…", MenuIcon::Lucide(L::LayoutGrid), move |_, cx| {
+                    crate::open_with_dialog::open(dlg_paths.clone(), cx);
+                }));
+                let click_paths = sel_paths;
+                v.push(Item::Sub {
+                    hint: None,
+                    mnemonic: None,
+                    label: t!("Şununla aç").into(),
+                    icon,
+                    items: Sub::Items(Rc::new(sub_items)),
+                    click: Some(Rc::new(move |_, cx| {
+                        crate::open_with_dialog::open(click_paths.clone(), cx);
+                    })),
+                });
+            }
+            #[cfg(not(target_os = "linux"))]
             v.push(Item::Sub { hint: None,
                 mnemonic: None,
                 label: t!("Şununla aç").into(),
